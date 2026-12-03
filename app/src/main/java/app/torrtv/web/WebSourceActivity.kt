@@ -309,7 +309,8 @@ class WebSourceActivity : AppCompatActivity() {
     private val client = object : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, r: WebResourceRequest): WebResourceResponse? {
             val host = r.url.host
-            if (AdBlock.isBlocked(host)) {
+            // Допълнителният списък важи само за оригиналните плеъри на БГ сайтовете; другите източници са без промяна.
+            if (AdBlock.isBlocked(host) || originalPlayer && AdBlock.isBlockedInBgPlayer(host)) {
                 blockedCount++
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }

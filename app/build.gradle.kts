@@ -63,6 +63,12 @@ android {
             // Локално може unsigned release; публикуваните издания винаги изискват постоянния release ключ.
             signingConfig = if (rel.storeFile != null) rel else null
         }
+        debug {
+            // Тестовият APK е отделно приложение („TorrTV тест“): инсталира се до истинското, без да се бие с подписа
+            // му и без да трие неговите „Любими“ и „Продължи гледане“.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
     }
 
     compileOptions {

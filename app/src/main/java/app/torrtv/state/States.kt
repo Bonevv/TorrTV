@@ -154,6 +154,8 @@ class HomeState {
     suspend fun checkUpdate() {
         if (updateChecked) return
         updateChecked = true
+        // Тестовата версия е отделно приложение: изданието в GitHub би обновило истинското, не нея.
+        if (app.torrtv.BuildConfig.DEBUG) return
         try {
             val r = Graph.updater.latest()
             if (r != null && Graph.updater.isNewer(r.tag)) update = r

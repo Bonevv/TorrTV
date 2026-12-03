@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Тестовата версия се вижда отделно от истинската в списъка с приложения. -->
+    <string name="app_name">TorrTV тест</string>
+</resources>

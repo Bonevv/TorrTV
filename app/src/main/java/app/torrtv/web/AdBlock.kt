@@ -52,6 +52,54 @@ object AdBlock {
         return res
     }
 
+    /**
+     * Допълнителни рекламни домейни само за плеърите на българските сайтове (виж [isBlockedInBgPlayer]).
+     * Записани при пускане на самите плеъри (декември 2026) и проверени, че видеото тръгва и с тях блокирани.
+     *
+     * Само точни домейни на рекламни мрежи. Никога правило по окончание (.cfd, .cyou и т.н.): rollo.uno, БГ плеърът
+     * на ZenoPlay, тегли самото видео от десетки такива домейни (grayhouse.cfd, letitbe.cyou...).
+     * Рекламите на Filemoon (img-place.com, llvpn.com, rtmark.net, luugy.com, n1mwq.org) не са тук: плеърът иска
+     * „провери, че си човек“ и не е проверено дали тръгва без тях.
+     */
+    private val bgPlayerAds: Set<String> = hashSetOf(
+        // VOE (Filmi9, Всички филми, FilmiFen): банер върху плеъра, който поема клика, и видео реклами.
+        "phruk.org", "cloudpiko.com", "show-sb.com", "show-creative1.com", "connatix.com", "nresystems.com",
+        "ads-twitter.com", "imasdk.googleapis.com",
+        // streamtape (Filmi2K): изскачащи прозорци, невидим слой върху плеъра и търгове за видео реклами.
+        "greentrafsa.com", "adforcast.com", "acertb.com", "xmlking.com", "popmonetizer.net", "zeusadx.com",
+        "pictunoctette.com", "subgumgutwise.com", "lumbarssweepup.com", "gajukogyxywahu.com", "vtrk-auc86.com",
+        "onclckstr.com", "zimpolo.com", "adtrafficquality.google", "usrpubtrck.com", "watchadsontape.com",
+        // vidon (FilmiFen): 10-секундна реклама преди филма.
+        "youradexchange.com", "vidwestxyz.com", "renamereptiliantrance.com", "walliestreats.com",
+        // rollo (ZenoPlay): изскачащ прозорец при първия клик.
+        "buzzonclick.com"
+    )
+
+    private val bgPlayerCache = ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * Рекламите на плеърите на българските сайтове. Важи само докато е отворен оригиналният плеър на такъв сайт,
+     * затова [isBlocked] и всички останали уеб източници остават без промяна.
+     */
+    fun isBlockedInBgPlayer(host: String?): Boolean {
+        if (host.isNullOrEmpty()) return false
+        bgPlayerCache[host]?.let { return it }
+        var h = host.lowercase()
+        var res = false
+        while (true) {
+            if (h in bgPlayerAds) {
+                res = true
+                break
+            }
+            val dot = h.indexOf('.')
+            if (dot < 0 || h.indexOf('.', dot + 1) < 0) break
+            h = h.substring(dot + 1)
+        }
+        if (bgPlayerCache.size > 3000) bgPlayerCache.clear()
+        bgPlayerCache[host] = res
+        return res
+    }
+
     /** Основният домейн (пример.com от a.b.пример.com). Достатъчно точно, за да познаем „същия сайт“. */
     fun baseOf(host: String?): String {
         if (host.isNullOrEmpty()) return ""
