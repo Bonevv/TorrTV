@@ -311,10 +311,11 @@ class Prefs(ctx: Context) {
 
     val bgWebProviders: Set<String> get() {
         val raw = str("web_bg_providers")
-        // FilmiZT (series need an account) and Filmi9 (its players stopped playing) are not offered; a saved list
-        // that still names them ignores them.
-        if (raw.isBlank()) return setOf("TWO_K", "ZENO", "ALL", "FEN", "ZIP")
-        return raw.lines().map { it.trim() }.filter { it.isNotEmpty() && it != "-" && it != "ZT" && it != "NINE" }.toSet()
+        // FilmiZT is not offered (its series need an account, its player's files were gone when checked); a saved list
+        // that still names it ignores it. Filmi9 is back: its players (VOE, Filemoon) are VsichkiFilmi's, and the ad
+        // banner that took VOE's clicks is blocked for BG site players (AdBlock.isBlockedInBgPlayer).
+        if (raw.isBlank()) return setOf("NINE", "TWO_K", "ZENO", "ALL", "FEN", "ZIP")
+        return raw.lines().map { it.trim() }.filter { it.isNotEmpty() && it != "-" && it != "ZT" }.toSet()
     }
 
     fun get(name: String): String = when (name) {

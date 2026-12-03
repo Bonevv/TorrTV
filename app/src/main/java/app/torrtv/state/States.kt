@@ -242,7 +242,6 @@ class BrowseState(initialType: MediaType, val forceAnime: Boolean = false) {
     fun chooseYear(value: Int?) { year = value; paged = make() }
     fun chooseBgOnly(value: Boolean) {
         bgOnly = value
-        if(value && provider=="web:ZIP")provider="web:*"
         paged = make()
     }
     fun clearFilters() {

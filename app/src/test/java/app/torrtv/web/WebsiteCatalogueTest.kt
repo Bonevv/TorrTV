@@ -68,23 +68,35 @@ class WebsiteCatalogueTest {
         val negative=MovieSources.parse(p,p.start("",MovieCatalog.BG_AUDIO),card.replace("БГ аудио","Няма БГ аудио")).entries.single()
         assertFalse(MovieSources.hasBgAudio(negative))
     }
-    @Test fun aSourceWithoutAnAudioCategoryIsListedUnconfirmedInTheAudioFilter()=runBlocking {
-        var requests=0
+    @Test fun filmiZipsAudioCategoryConfirmsItsTitles()=runBlocking {
+        val requests=java.util.Collections.synchronizedList(ArrayList<String>())
         val html=javaClass.getResourceAsStream("/web-catalog/zip-list.html")!!.bufferedReader().use{it.readText()}
-        val index=BgWebIndex(temp.root,get={requests++;html},enabled={setOf("ZIP")})
+        val index=BgWebIndex(temp.root,get={requests.add(it);html},enabled={setOf("ZIP")})
         index.refresh(type=MediaType.MOVIE)
-        assertEquals(1,requests)
-        assertTrue(index.audioEntries().isEmpty()) // never confirmed...
-        val candidates=index.catalogueCandidates(MediaType.MOVIE,true)
-        assertEquals(2,candidates.size) // ...but listed, as unconfirmed site cards, without reading their pages
-        val card=index.catalogueCard(candidates.first(),true){null}!!
-        assertEquals("ZIP",card.web!!.provider)
-        assertFalse(index.has(card))
-        assertEquals(1,requests)
+        assertEquals(listOf("https://filmizip.com/bgaudio/"),requests.toList())
+        assertEquals(2,index.audioEntries(MediaType.MOVIE).size)
         index.refresh(type=MediaType.MOVIE,audioOnly=false)
-        assertEquals(2,requests)
+        assertEquals("https://filmizip.com/filmi/",requests.last())
         assertEquals(2,index.catalogueEntries(MediaType.MOVIE,false).size)
-        assertTrue(index.audioEntries().isEmpty())
+        // The ordinary catalogue neither adds nor erases what the BG category proved.
+        assertEquals(2,index.audioEntries(MediaType.MOVIE).size)
+    }
+    @Test fun filmiZipCategoryPagesStayInTheCategory() {
+        val p=MovieSources.Provider.ZIP
+        assertTrue(p.hasBgCategory())
+        assertTrue(MovieSources.inBgCategory(p,"https://filmizip.com/bgaudio/"))
+        assertTrue(MovieSources.inBgCategory(p,"https://filmizip.com/bgaudio/page/2/"))
+        assertFalse(MovieSources.inBgCategory(p,"https://filmizip.com/filmi/"))
+        assertFalse(MovieSources.inBgCategory(p,"https://filmizip.com/index.php?do=search&subaction=search&story=bgaudio"))
+    }
+    @Test fun filmi9SearchResultsAreReadWithoutClaimingAudio() {
+        val json="""{"success":true,"pagination":{"total":1,"page":1,"limit":30,"pages":1},"results":[{"title":"The Matrix / Матрицата (1999) BG AUDIO","slug":"the-matrix-matricata-1999-bg-audio","year":1999,"type":"movie"}]}"""
+        val parsed=MovieSources.parse(MovieSources.Provider.NINE,"https://cdn.filmi9.com/movies/search/?term=matrix&page=1&limit=30",json)
+        val entry=parsed.entries.single()
+        assertEquals("https://filmi9.com/film/the-matrix-matricata-1999-bg-audio",entry.page)
+        assertEquals(1999,entry.year)
+        // The search result has no isBgAudio: only the title's own page can prove BG audio.
+        assertFalse(MovieSources.hasBgAudio(entry))
     }
     @Test fun ordinaryAndAudioPaginationHaveIndependentCursors()=runBlocking {
         val requests=java.util.Collections.synchronizedList(ArrayList<String>())

@@ -14,7 +14,7 @@ public final class MovieSources {
         ZIP("FilmiZip", "https://filmizip.com", "/filmi/"),
         NINE("Filmi9", "https://filmi9.com", "/filmi/1"),
         ZENO("ZenoPlay", "https://zenoplay.to", "/movies/"),
-        ALL("Всички филми", "https://vsichkifilmi.net", "/movies"),
+        ALL("VsichkiFilmi", "https://vsichkifilmi.net", "/movies"),
         ZT("FilmiZT", "https://filmizt.com", "/filmi/filmizt/29"),
         FEN("FilmiFen", "https://filmifen.com", "/filmi/");
         public final String label, base, catalog;
@@ -33,13 +33,15 @@ public final class MovieSources {
                 if (this==ZENO) return base+"/genre/bg-audio/";
                 if (this==ZT) return base+"/filmi/bgaudio/18";
                 if (this==FEN) return base+"/filmi-bg-audio/";
+                if (this==ZIP) return base+"/bgaudio/";
             }
             return base+catalog;
         }
         public String seriesStart(){
             return base+(this==ZIP || this==FEN?"/seriali/":this==NINE?"/seriali":this==ZENO?"/tv-shows/":this==ALL?"/series":"/filmi/seriali/27");
         }
-        public boolean hasBgCategory(){return this!=ZIP;}
+        /** Every site has one; FilmiZip's is /bgaudio/ (its films carry a "БГ Аудио" genre link to it). */
+        public boolean hasBgCategory(){return true;}
         /** Every site's series are offered, FilmiZT included (removing them emptied the BG audio series search). */
         public boolean hasSeries(){return true;}
         public boolean owns(String url) {
@@ -131,7 +133,8 @@ public final class MovieSources {
     private static Page nineApi(Document doc){
         Page page=new Page();
         try {
-            JSONObject root=new JSONObject(doc.body().wholeText());JSONArray data=root.optJSONArray("data");if(data==null)return page;
+            // Lists answer {"data":[…]}, the search answers {"results":[…]} (without isBgAudio: the title's page proves it).
+            JSONObject root=new JSONObject(doc.body().wholeText());JSONArray data=root.optJSONArray("data");if(data==null)data=root.optJSONArray("results");if(data==null)return page;
             for(int i=0;i<data.length();i++){
                 JSONObject item=data.optJSONObject(i);if(item==null)continue;MovieCatalog.Entry entry=new MovieCatalog.Entry();entry.provider="NINE";entry.series="series".equals(item.optString("type"));
                 String slug=item.optString("slug");if(slug.isEmpty())continue;
