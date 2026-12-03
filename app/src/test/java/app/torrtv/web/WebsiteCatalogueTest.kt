@@ -47,7 +47,8 @@ class WebsiteCatalogueTest {
     }
     @Test fun allHtmlAudioCataloguesLoadSeriesDirectlyFromTheAudioCategory()=runBlocking {
         for(p in MovieSources.Provider.values().filter{it.hasBgCategory() && it.hasSeries() && it!=MovieSources.Provider.NINE}){
-            val file=when(p.name){"ALL"->"all";"ZENO"->"zeno";"ZT"->"zt";else->"fen"}
+            // FilmiZip has its BG audio category (/bgaudio/) too, so it is part of this loop with its own page layout.
+            val file=when(p.name){"ALL"->"all";"ZENO"->"zeno";"ZT"->"zt";"ZIP"->"zip";else->"fen"}
             val html=javaClass.getResourceAsStream("/web-catalog/$file-series.html")!!.bufferedReader().use{it.readText()}
             val requests=java.util.Collections.synchronizedList(ArrayList<String>())
             val index=BgWebIndex(temp.newFolder(),get={requests.add(it);html},enabled={setOf(p.name)})
