@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Сертификати за стари телевизори (Android 7.0): техният списък не познава по-новите коренни сертификати
+  (ISRG Root X1 е добавен чак в 7.1.1), затова услугата, сайтовете и субтитрите им изглеждат като „няма интернет“.
+  Тук се добавят към тези на системата, не ги заменят: на по-новите устройства нищо не се променя.
+  cleartextTrafficPermitted остава true: локалният сървър (127.0.0.1) и някои сайтове са по http.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <!-- Let's Encrypt -->
+            <certificates src="@raw/ca_isrg_root_x1" />
+            <certificates src="@raw/ca_isrg_root_x2" />
+            <!-- Google Trust Services (Cloudflare) -->
+            <certificates src="@raw/ca_gts_root_r1" />
+            <certificates src="@raw/ca_gts_root_r3" />
+            <certificates src="@raw/ca_gts_root_r4" />
+            <!-- SSL.com (Cloudflare) -->
+            <certificates src="@raw/ca_sslcom_tls_rsa_2022" />
+            <certificates src="@raw/ca_sslcom_tls_ecc_2022" />
+            <certificates src="@raw/ca_sslcom_root_rsa" />
+            <certificates src="@raw/ca_sslcom_root_ecc" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

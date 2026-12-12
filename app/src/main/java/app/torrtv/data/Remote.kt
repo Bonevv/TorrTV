@@ -25,7 +25,7 @@ object Remote {
     /** Списъците (един елемент на ред): уеб сайтове, addon-и и тракери. */
     val LIST_FIELDS = listOf("web_movie", "web_tv", "web_bg_providers", "addons", "trackers", "sites")
 
-    enum class Err { NONE, BAD, LOCKED, DISABLED, TOO_MANY, NETWORK, SERVER }
+    enum class Err { NONE, BAD, LOCKED, DISABLED, TOO_MANY, NETWORK, CERT, SERVER }
 
     class Result(
         val err: Err,
@@ -66,7 +66,12 @@ object Remote {
             parse(r.code, r.body)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
+        } catch (e: javax.net.ssl.SSLException) {
+            // Интернет има, но телевизорът не приема защитената връзка (стар Android или грешна дата).
+            app.torrtv.core.AppLog.d("sync", "защитената връзка не е приета: ${e.javaClass.simpleName}: ${e.message}")
+            Result(Err.CERT)
         } catch (e: Exception) {
+            app.torrtv.core.AppLog.d("sync", "няма връзка: ${e.javaClass.simpleName}: ${e.message}")
             Result(Err.NETWORK)
         }
     }
@@ -109,6 +114,7 @@ object Remote {
         Err.DISABLED -> "Профилът е изключен."
         Err.TOO_MANY -> "Твърде много опити. Опитай по-късно."
         Err.NETWORK -> "Няма връзка. Провери интернета и опитай пак."
+        Err.CERT -> "Телевизорът не приема защитената връзка. Провери датата и часа в настройките му и опитай пак."
         Err.SERVER -> "Услугата не отговаря. Опитай по-късно."
     }
 
