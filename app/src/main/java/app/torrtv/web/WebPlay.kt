@@ -7,7 +7,8 @@ import app.torrtv.torrent.StreamController
 
 /** Предава на екрана за уеб сайтове кои адреси да пробва и за какво заглавие (субтитри и т.н.). */
 object WebPlay {
-    class Pending(val sources: List<WebSources.Source>, val start: Int, val req: StreamController.Req)
+    /** [stayOnSite] - видеото остава в плеъра на сайта (не се предава на вградения), напр. след грешка във вградения. */
+    class Pending(val sources: List<WebSources.Source>, val start: Int, val req: StreamController.Req, val stayOnSite: Boolean = false)
 
     @Volatile
     var pending: Pending? = null

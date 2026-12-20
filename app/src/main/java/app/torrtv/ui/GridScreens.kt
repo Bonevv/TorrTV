@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -40,6 +42,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
@@ -71,7 +75,8 @@ fun PosterGrid(
     modifier: Modifier = Modifier,
     sidePad: Dp = 36.d,
     topPad: Dp = 10.d,
-    minW: Dp = 108.d
+    minW: Dp = 108.d,
+    upFocus: FocusRequester? = null
 ) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(paged) {
@@ -89,7 +94,7 @@ fun PosterGrid(
         val (cols, w) = gridGeometry(maxWidth.value, sidePad.value, 12.d.value, minW.value)
         val pw = w.dp
         LazyVerticalGrid(
-            modifier=Modifier.stayInContent(),
+            modifier=Modifier.stayInContent(upFocus),
             columns = GridCells.Fixed(cols),
             state = gridState,
             contentPadding = PaddingValues(start = sidePad, end = sidePad, top = topPad, bottom = 40.d),
@@ -185,6 +190,18 @@ fun BrowseScreen(st: BrowseState, onOpen: (Media) -> Unit) {
 fun SearchScreen(st: SearchState, onOpen: (Media) -> Unit) {
     val kb = LocalSoftwareKeyboardController.current
     val inputFocus = remember { FocusRequester() }
+    // Нагоре от първия ред резултати води към филтрите, а оттам към полето (преди фокусът оставаше заключен в мрежата
+    // и до полето се стигаше само през страничния панел). Назад от резултатите връща в полето.
+    val boxFocus = remember { FocusRequester() }
+    val chipsFocus = remember { FocusRequester() }
+    var gridFocused by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    BackHandler(enabled = gridFocused) {
+        scope.launch {
+            st.gridState.scrollToItem(0)
+            boxFocus.tryRequest()
+        }
+    }
     var yearOpen by remember { mutableStateOf(false) }
     val bgStatus by Graph.bgWeb.status.collectAsState()
     // Страницата за телефона работи и докато е отворено търсенето: оттам може да се напише думата.
@@ -193,7 +210,7 @@ fun SearchScreen(st: SearchState, onOpen: (Media) -> Unit) {
         onDispose { Graph.config.stop() }
     }
     Column(Modifier.fillMaxSize()) {
-        Focusable({ inputFocus.requestFocus(); kb?.show() }, Modifier.padding(horizontal = 36.d, vertical = 8.d).fillMaxWidth(), RoundedCornerShape(14.d), 1.01f) { f ->
+        Focusable({ inputFocus.requestFocus(); kb?.show() }, Modifier.padding(horizontal = 36.d, vertical = 8.d).fillMaxWidth(), RoundedCornerShape(14.d), 1.01f, focusRequester = boxFocus) { f ->
             Row(
                 Modifier.fillMaxWidth().background(if (f) C.cardHi else C.card).padding(horizontal = 16.d, vertical = 12.d),
                 verticalAlignment = Alignment.CenterVertically
@@ -216,13 +233,17 @@ fun SearchScreen(st: SearchState, onOpen: (Media) -> Unit) {
                 )
             }
         }
-        LazyRow(Modifier.padding(horizontal = 36.d, vertical = 4.d), horizontalArrangement = Arrangement.spacedBy(8.d)) {
-            item { Chip("Филми / сериали", !st.actorMode, { st.chooseActorMode(false) }) }
-            item { Chip("Актьор", st.actorMode, { st.chooseActorMode(true) }) }
-            item { Chip("Година: ${st.year ?: "Всички"} ▾", st.year != null, { yearOpen = true }) }
-            item { Chip((if (st.bgOnly) "☑ " else "☐ ") + "Само с БГ аудио", st.bgOnly, { st.chooseBgOnly(!st.bgOnly) }) }
-            if (st.bgOnly) item { Chip("Обнови БГ наличностите", false, { st.refreshBg() }) }
-            if (st.year != null || st.bgOnly) item { Chip("Изчисти филтрите", false, { st.clearFilters() }) }
+        // Обикновен ред (не Lazy): първият филтър е винаги на екрана, за да може "нагоре" от резултатите да стигне до него.
+        Row(
+            Modifier.padding(horizontal = 36.d, vertical = 4.d).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.d)
+        ) {
+            Chip("Филми / сериали", !st.actorMode, { st.chooseActorMode(false) }, focusRequester = chipsFocus)
+            Chip("Актьор", st.actorMode, { st.chooseActorMode(true) })
+            Chip("Година: ${st.year ?: "Всички"} ▾", st.year != null, { yearOpen = true })
+            Chip((if (st.bgOnly) "☑ " else "☐ ") + "Само с БГ аудио", st.bgOnly, { st.chooseBgOnly(!st.bgOnly) })
+            if (st.bgOnly) Chip("Обнови БГ наличностите", false, { st.refreshBg() })
+            if (st.year != null || st.bgOnly) Chip("Изчисти филтрите", false, { st.clearFilters() })
         }
         if (yearOpen) PickDialog("Година на издаване", listOf(PickOption("all", "Всички години")) +
             (java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + 1 downTo 1900).map { PickOption(it.toString(), it.toString()) },
@@ -263,7 +284,11 @@ fun SearchScreen(st: SearchState, onOpen: (Media) -> Unit) {
                 }
             }
         } else {
-            PosterGrid(p, st.gridState, { st.focusKey }, { st.focusKey = it }, { st.commit(); onOpen(it) })
+            PosterGrid(
+                p, st.gridState, { st.focusKey }, { st.focusKey = it }, { st.commit(); onOpen(it) },
+                modifier = Modifier.onFocusChanged { gridFocused = it.hasFocus },
+                upFocus = chipsFocus
+            )
         }
     }
 }

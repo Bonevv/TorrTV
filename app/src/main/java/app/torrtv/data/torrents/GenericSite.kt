@@ -16,7 +16,8 @@ import java.util.Locale
  * Торент сайт, описан с един ред от услугата (без нова версия на приложението):
  *   име | адрес с {q} | json или rss | списък | заглавие | хеш | магнит | сийдъри | размер
  * Адресът има {q} (думите за търсене) и/или {imdb}. При json "списък" е път до масива (напр. data.items; празно - самият отговор е масив),
- * а полетата са имена, може с точка (info.hash). При rss "списък" не се ползва, а полетата са имена на тагове (или таг@атрибут).
+ * а полетата са имена, може с точка (info.hash). При rss "списък" не се ползва, а полетата са имена на тагове (или таг@атрибут,
+ * или attr:име за Torznab - <torznab:attr name="seeders" value="..."/>; Torznab се познава и сам).
  * Празните полета се познават по обичайните имена.
  */
 class GenericSite(
@@ -114,9 +115,10 @@ class GenericSite(
                 if (spec.isNotBlank()) rssGet(it, spec) else dflt.map { d -> rssGet(it, d) }.firstOrNull { v -> v.isNotBlank() }.orEmpty()
             out.add(
                 Raw(
-                    f(fTitle, "title"), f(fHash, "infoHash", "torrent:infoHash"),
-                    f(fMagnet, "magnetURI", "torrent:magnetURI", "link", "enclosure@url"),
-                    f(fSeeds, "seeders", "torrent:seeds", "nyaa:seeders"), f(fSize, "size", "contentLength", "nyaa:size")
+                    f(fTitle, "title"), f(fHash, "infoHash", "torrent:infoHash", "nyaa:infoHash", "attr:infohash"),
+                    f(fMagnet, "magnetURI", "torrent:magnetURI", "attr:magneturl", "link", "enclosure@url"),
+                    f(fSeeds, "seeders", "torrent:seeds", "nyaa:seeders", "attr:seeders"),
+                    f(fSize, "size", "contentLength", "nyaa:size", "attr:size", "enclosure@length")
                 )
             )
         }
@@ -144,6 +146,13 @@ class GenericSite(
         }
 
         private fun rssGet(item: org.jsoup.nodes.Element, spec: String): String {
+            // Torznab/Newznab (Jackett, Prowlarr, AnimeTosho): <torznab:attr name="seeders" value="12"/>
+            if (spec.startsWith("attr:")) {
+                val name = spec.removePrefix("attr:")
+                return item.children().firstOrNull {
+                    (it.tagName().endsWith(":attr") || it.tagName() == "attr") && it.attr("name").equals(name, true)
+                }?.attr("value").orEmpty()
+            }
             val tag = spec.substringBefore('@')
             val attr = if (spec.contains('@')) spec.substringAfter('@') else ""
             val e = item.getElementsByTag(tag).firstOrNull() ?: return ""

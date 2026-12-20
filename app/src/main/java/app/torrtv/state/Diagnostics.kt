@@ -5,8 +5,18 @@ import app.torrtv.core.TrackerCheck
 import app.torrtv.data.MediaType
 import app.torrtv.data.subs.SubtitleQuery
 import app.torrtv.data.torrents.SearchQuery
+import app.torrtv.core.Http
+import app.torrtv.core.Http.await
+import app.torrtv.web.WebSources
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 /** Бърз тест на всички източници - показва кой работи и каква е грешката на тези, които не работят. */
 object Diagnostics {
@@ -118,15 +128,76 @@ object Diagnostics {
         val res = TrackerCheck.checkAll(Magnets.trackers)
         for (r in res) {
             val n = TrackerCheck.shortName(r.url)
-            report(if (r.ok) "✓ $n: ${r.ms} ms" else "✗ $n: ${r.note}")
+            report(if (r.ok) "✓ $n: ${r.ms} ms" else if (r.skipped) "• $n: ${r.note}" else "✗ $n: ${r.note}")
         }
-        val dead = res.filter { !it.ok }.map { it.url }.toSet()
+        // http/https тракерите не се тестват и не се изключват - остават в линковете.
+        val udp = res.filter { !it.skipped }
+        val dead = udp.filter { !it.ok }.map { it.url }.toSet()
         Graph.prefs.saveDeadTrackers(dead)
         Magnets.setDead(dead)
         when {
             dead.isEmpty() -> report("Всички тракери отговарят.")
-            dead.size >= res.size -> report("Нито един не отговори - най-вероятно няма UDP връзка. Нищо не се изключва.")
+            dead.size >= udp.size -> report("Нито един не отговори - най-вероятно няма UDP връзка. Нищо не се изключва.")
             else -> report("Мъртвите (${dead.size}) се прескачат при пускане. Нова проверка ги връща, ако са оживели.")
+        }
+    }
+    /**
+     * Отваря всеки уеб сайт (плеър) с един известен филм и сериал и казва дали отговаря от ТОЗИ телевизор.
+     * Не пуска видео - само проверява дали страницата се зарежда и дали не пренасочва към друг домейн.
+     */
+    suspend fun checkWebSites(report: (String) -> Unit) {
+        val client = Http.client.newBuilder()
+            .followRedirects(false).followSslRedirects(false)
+            .connectTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS)
+            .build()
+        val prefs = Graph.prefs
+        for (tv in listOf(false, true)) {
+            report(if (tv) "— Уеб сайтове: сериали (Игра на тронове 1x1) —" else "— Уеб сайтове: филми (Inception) —")
+            val list = if (tv) WebSources.sources(prefs, true, 1399, "tt0944947", 1, 1)
+            else WebSources.sources(prefs, false, 27205, "tt1375666", 1, 1)
+            if (list.isEmpty()) {
+                report("• Няма уеб сайтове в списъка.")
+                continue
+            }
+            val gate = Semaphore(6)
+            val lines = coroutineScope {
+                list.map { s -> async { gate.withPermit { probeSite(client, s.url) } } }.awaitAll()
+            }
+            lines.forEach(report)
+            val ok = lines.count { it.startsWith("✓") }
+            report("Отговарят ${ok} от ${list.size}. „?“ значи защита от ботове - в приложението често върви.")
+        }
+    }
+
+    internal fun siteVerdict(host: String, code: Int, ms: Long, location: String?): String {
+        val to = location?.let { WebSources.hostOf(it) }?.takeIf { it.isNotBlank() && it != host }
+        return when {
+            code in 300..399 && to != null -> "✓ $host: пренасочва към $to ($ms ms)"
+            code in 200..399 -> "✓ $host: отговаря ($ms ms)"
+            code == 403 || code == 429 || code == 503 -> "? $host: HTTP $code - защита от ботове, може да върви в приложението"
+            code == 404 || code == 410 -> "✗ $host: HTTP $code - сайтът няма тази страница (сменил е адресите)"
+            code == 530 || code in 520..526 -> "✗ $host: HTTP $code - сайтът е спрян или се е преместил"
+            else -> "✗ $host: HTTP $code"
+        }
+    }
+
+    private suspend fun probeSite(client: okhttp3.OkHttpClient, url: String): String {
+        val host = WebSources.hostOf(url)
+        val t0 = System.currentTimeMillis()
+        return try {
+            val req = Request.Builder().url(url).header("User-Agent", Http.BROWSER_UA).build()
+            val r = withTimeoutOrNull(13_000) { client.newCall(req).await() } ?: return "⏱ $host: не отговори навреме"
+            r.use { siteVerdict(host, it.code, System.currentTimeMillis() - t0, it.header("Location")?.let { l -> it.request.url.resolve(l)?.toString() ?: l }) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.net.UnknownHostException) {
+            "✗ $host: домейнът не съществува (или DNS го блокира)"
+        } catch (e: javax.net.ssl.SSLException) {
+            "✗ $host: защитената връзка не се приема (${e.javaClass.simpleName})"
+        } catch (e: java.io.InterruptedIOException) {
+            "⏱ $host: не отговори навреме"
+        } catch (e: Exception) {
+            "✗ $host: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 }

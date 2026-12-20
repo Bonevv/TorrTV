@@ -64,6 +64,7 @@ class WebSourceActivity : AppCompatActivity() {
     private val failedPlayers = HashSet<String>()
     private val playerOnly get() = sources.getOrNull(idx)?.playerOnly == true
     private val originalPlayer get() = sources.getOrNull(idx)?.originalPlayer == true
+    private val stayOnSite get() = pending?.stayOnSite == true
     private val playerScript by lazy { assets.open("bg-player.js").bufferedReader().use { it.readText() } }
 
     private var sources: List<WebSources.Source> = emptyList()
@@ -79,6 +80,8 @@ class WebSourceActivity : AppCompatActivity() {
     private var switchHinted = false
     private var pending: WebPlay.Pending? = null
     private var ownBases: Set<String> = emptySet()
+    /** Домейнът, на който плеърът на текущия сайт се премести още при зареждане (сървърно пренасочване). */
+    private var movedBase: String? = null
     private var blockedCount = 0
 
     // курсор
@@ -247,6 +250,7 @@ class WebSourceActivity : AppCompatActivity() {
         playerLoading.visibility = if (playerOnly) View.VISIBLE else View.GONE
         bar.visibility = if (playerOnly) View.GONE else View.VISIBLE
         pageDone = false
+        movedBase = null
         captured = null
         siteSubtitles.clear()
         pageUrl = null
@@ -303,8 +307,10 @@ class WebSourceActivity : AppCompatActivity() {
     // ---------- Клиент на страницата ----------
 
     /** Грешките от предишен сайт, които идват със закъснение, не бива да прескачат следващия. */
-    private fun isCurrent(r: WebResourceRequest): Boolean =
-        AdBlock.baseOf(r.url.host) == AdBlock.baseOf(Uri.parse(sources[idx].key).host)
+    private fun isCurrent(r: WebResourceRequest): Boolean {
+        val base = AdBlock.baseOf(r.url.host)
+        return base == AdBlock.baseOf(Uri.parse(sources[idx].key).host) || base == movedBase
+    }
 
     private val client = object : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, r: WebResourceRequest): WebResourceResponse? {
@@ -325,6 +331,14 @@ class WebSourceActivity : AppCompatActivity() {
             val base = AdBlock.baseOf(host)
             // Главната страница не може да бъде пренасочена към чужд сайт (реклами). Други огледала на източниците са позволени.
             val ok = base in ownBases || AdBlock.baseOf(Uri.parse(pageUrl ?: sources[idx].url).host) == base
+            if (!ok && r.isRedirect && !pageDone && !AdBlock.isBlocked(host)) {
+                // Сървърът на самия плеър го премества на друг свой адрес още при зареждане (напр. 2embed.cc → 2embed.stream).
+                // Без това страницата оставаше черна. Пренасочванията след зареждане (реклами при клик) остават блокирани.
+                AppLog.d("web", "плеърът се премести на $host - разрешено")
+                ownBases = ownBases + base
+                movedBase = base
+                return false
+            }
             if (!ok) AppLog.d("web", "блокирано пренасочване към $host")
             return !ok
         }
@@ -480,6 +494,14 @@ class WebSourceActivity : AppCompatActivity() {
     /** Страницата пусна видео: според настройката питаме, прехвърляме сами или само подсказваме. */
     private fun onCaptured() {
         if (originalPlayer) return
+        if (stayOnSite) {
+            // Отворено пак след грешка във вградения плеър: видеото остава тук, в плеъра на сайта.
+            if (!hinted) {
+                hinted = true
+                showBanner("Видеото върви в плеъра на сайта. Ако спре, задръж OK за друг сайт.", 6000)
+            }
+            return
+        }
         web?.evaluateJavascript("window.__torrtvScanSubs && window.__torrtvScanSubs()", null)
         if (playerOnly) {
             ui.postDelayed({ if (!handedOff && captured != null) handOff() }, 400)

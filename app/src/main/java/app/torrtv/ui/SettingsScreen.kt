@@ -596,11 +596,11 @@ private fun SettingsPane(section: String, modifier: Modifier) {
             if (section == "lite") item(key = "lite") {
                 Group("Лек режим") {
                     Text2(
-                        "За слаби телевизори: без анимации и с по-малки картинки. „Сам“ го включва там, където паметта е малко.",
+                        "За слаби телевизори: без анимации и с по-малки картинки. „Сам“ го включва там, където паметта е малко или Android е стар (7 и по-стар).",
                         12, C.dim, FontWeight.Normal, 3
                     )
                     Spacer(Modifier.height(6.d))
-                    val weak = remember { Device.isWeak(ctx) }
+                    val weak = remember { Device.liteByDefault(ctx) }
                     fun pick(v: Int) {
                         liteChoice = v
                         prefs.liteChoice = v
@@ -697,7 +697,7 @@ private fun SettingsPane(section: String, modifier: Modifier) {
 
             if (section == "diag") item(key = "diag") {
                 Group("Диагностика") {
-                    Text2("Проверява торент сайтовете, субтитрите, тракерите и TMDB. „Провери акаунтите“ тества само ключовете и влизането, без сваляне.", 12, C.dim, FontWeight.Normal, 2)
+                    Text2("Проверява торент сайтовете, субтитрите, тракерите и TMDB. „Провери акаунтите“ тества само ключовете и влизането, без сваляне. „Провери уеб сайтовете“ отваря всеки плеър от този телевизор и казва кой отговаря.", 12, C.dim, FontWeight.Normal, 3)
                     Spacer(Modifier.height(6.d))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.d)) {
                         PrimaryButton(if (diagRunning) "Тества се…" else "Провери източниците", {
@@ -728,6 +728,20 @@ private fun SettingsPane(section: String, modifier: Modifier) {
                                 } finally { diagRunning = false }
                             }
                         }, primary = false)
+                        PrimaryButton(if (diagRunning) "Тества се…" else "Провери уеб сайтовете", {
+                            if (diagRunning) return@PrimaryButton
+                            diagRunning = true
+                            diag.clear()
+                            scope.launch {
+                                try {
+                                    Diagnostics.checkWebSites { diag.add(it) }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    diag.add("✗ ${e.message}")
+                                } finally { diagRunning = false }
+                            }
+                        }, primary = false)
                     }
                     Spacer(Modifier.height(8.d))
                     diag.forEach { line ->
@@ -736,7 +750,7 @@ private fun SettingsPane(section: String, modifier: Modifier) {
                             when {
                                 line.startsWith("✓") -> C.green
                                 line.startsWith("✗") -> C.red
-                                line.startsWith("⏱") -> C.amber
+                                line.startsWith("⏱") || line.startsWith("?") -> C.amber
                                 line.startsWith("—") -> C.accent2
                                 else -> C.dim
                             },
