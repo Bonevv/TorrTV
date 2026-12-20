@@ -1,5 +1,6 @@
 package app.torrtv
 
+import android.content.Intent
 import android.app.AlertDialog
 import android.net.Uri
 import android.os.Bundle
@@ -32,6 +33,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.CaptionStyleCompat
@@ -53,11 +55,19 @@ import app.torrtv.torrent.ExternalPlayers
 import app.torrtv.torrent.StreamController
 import app.torrtv.torrent.LocalSub
 import app.torrtv.web.PlayerRemote
+import app.torrtv.web.WebPlay
+import app.torrtv.web.WebSourceActivity
 import kotlin.concurrent.thread
 
 /** Колко чака вграденият плеър локалния торент сървър: свързване и всяко четене. */
 private const val TORRENT_CONNECT_MS = 10_000
 private const val TORRENT_READ_MS = 30_000
+
+/** Изтекло време при връзка или четене. */
+private val TIMEOUT_CODES = setOf(
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+    PlaybackException.ERROR_CODE_TIMEOUT,
+)
 
 @androidx.annotation.OptIn(UnstableApi::class)
 /** Вграденият плеър: ExoPlayer, който чете от локалния HTTP сървър на торент стрийма. */
@@ -314,21 +324,46 @@ class PlayerActivity : AppCompatActivity() {
     /** Потокът е предаден на външен плеър: той още чете от нашия сървър, затова при излизане не се затваря. */
     private var handedOff = false
 
-    /** Казва каква е вероятната причина и предлага външен плеър, ако на устройството има такъв. */
+    /**
+     * Казва каква е вероятната причина и предлага изход: плеъра на сайта (за видео от уеб сайт) или външен плеър.
+     * В дневника отиват кодът на грешката, HTTP кодът и сайтът, за да се знае точно какво е станало.
+     */
     private fun showPlayError(e: PlaybackException) {
         if (isFinishing || isDestroyed || errorShown) return
         errorShown = true
-        AppLog.d("player", "грешка в плеъра: ${e.errorCodeName}")
+        val pb = Graph.stream.playback
+        val host = pb?.webHost.orEmpty()
+        val http = httpCode(e)
+        AppLog.d("player", "грешка в плеъра: ${e.errorCodeName}" + (if (http != null) " · HTTP $http" else "") +
+            (if (host.isNotBlank()) " · $host" else "") + (e.cause?.let { " · ${it.javaClass.simpleName}: ${it.message}" } ?: ""))
         // Кодове 3xxx-5xxx: файлът или кодекът (най-често звукът); 2xxx: връзката.
         val codec = e.errorCode in 3000..5999
         val ext = ExternalPlayers.installed(this)
+        val site = siteReopen()
+        val torrent = pb?.url?.startsWith("http://127.0.0.1") == true
         val text = if (codec) {
             "Вграденият плеър не може да пусне този файл. Най-често причината е звукът (DTS или TrueHD). " +
                 if (ext.isNotEmpty()) "Във външен плеър обикновено работи."
                 else "На това устройство няма външен плеър. VLC или MX Player се вземат от магазина за приложения."
         } else {
-            "Възпроизвеждането спря. Провери връзката и опитай пак." +
-                if (ext.isNotEmpty()) " Може да пробваш и външен плеър." else ""
+            val why = when {
+                torrent && e.errorCode in TIMEOUT_CODES ->
+                    "Торентът не се тегли достатъчно бързо - вероятно има малко сийдъри. Пробвай друг торент."
+                http == 401 || http == 403 ->
+                    "Сайтът${at(host)} отказа видеото (код $http). Линкът най-вероятно е вързан за страницата на сайта или е изтекъл."
+                http == 404 || http == 410 ->
+                    "Видеото вече го няма на сайта${at(host)} (код $http). Линкът е изтекъл или файлът е махнат."
+                http != null ->
+                    "Сървърът${at(host)} върна грешка (код $http)."
+                e.errorCode in TIMEOUT_CODES || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
+                    "Няма връзка със сървъра на видеото${at(host)} или е твърде бавен. Провери интернета и опитай пак."
+                else -> "Възпроизвеждането спря. Провери връзката и опитай пак."
+            }
+            why + when {
+                site -> " Пробвай „Гледай в сайта“: там видеото върви в плеъра на самия сайт."
+                ext.isNotEmpty() -> " Може да пробваш и външен плеър."
+                else -> ""
+            }
         }
         val b = AlertDialog.Builder(this)
             .setTitle("Видеото не се пуска")
@@ -339,8 +374,49 @@ class PlayerActivity : AppCompatActivity() {
                 player?.prepare()
             }
             .setOnCancelListener { errorShown = false }
-        if (ext.isNotEmpty()) b.setPositiveButton("Външен плеър") { _, _ -> chooseExternal(ext) }
+        if (!codec && site) b.setPositiveButton("Гледай в сайта") { _, _ -> openOnSite() }
+        else if (ext.isNotEmpty()) b.setPositiveButton("Външен плеър") { _, _ -> chooseExternal(ext) }
         b.show()
+    }
+
+    private fun at(host: String) = if (host.isBlank()) "" else " ($host)"
+
+    private fun httpCode(e: PlaybackException): Int? {
+        var c: Throwable? = e.cause
+        while (c != null) {
+            if (c is HttpDataSource.InvalidResponseCodeException) return c.responseCode
+            c = c.cause
+        }
+        return null
+    }
+
+    /** Видеото е от уеб страница и тя още е в списъка на филма: може да се отвори пак и да се гледа в нейния плеър. */
+    private fun siteReopen(): Boolean = siteIndex() != null
+
+    private fun siteIndex(): Int? {
+        val pb = Graph.stream.playback ?: return null
+        val p = WebPlay.pending ?: return null
+        val r = req ?: return null
+        if (pb.webHost.isBlank() || pb.headers.isEmpty()) return null
+        // Списъкът трябва да е за същото заглавие (WebPlay.pending остава от последното отваряне на уеб сайт).
+        if (p.req.title != r.title || p.req.subtitle != r.subtitle || p.req.season != r.season || p.req.episode != r.episode) return null
+        // Само обикновените уеб плеъри: БГ сайтовете (playerOnly) винаги минават през вградения плеър.
+        val i = p.sources.indexOfFirst { it.host == pb.webHost && !it.direct && !it.playerOnly }
+        return i.takeIf { it >= 0 }
+    }
+
+    /** Отваря пак страницата, от която беше видеото, и оставя видеото в плеъра на сайта (нов линк, жива страница). */
+    private fun openOnSite() {
+        val i = siteIndex()
+        val p = WebPlay.pending
+        if (i == null || p == null) {
+            errorShown = false
+            return
+        }
+        WebPlay.pending = WebPlay.Pending(p.sources, i, p.req, stayOnSite = true)
+        AppLog.d("player", "отварям пак сайта: ${p.sources[i].host}")
+        startActivity(Intent(this, WebSourceActivity::class.java))
+        finish()
     }
 
     private fun chooseExternal(list: List<ExternalPlayers.P>) {

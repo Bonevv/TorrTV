@@ -75,12 +75,17 @@ private val entries = listOf(
 /**
  * Съдържанието до панела е отделна група: нагоре и надолу фокусът не излиза от него. Без това "надолу" от
  * последния ред стига до бутона "Изход", защото той е най-близкото нещо отдолу. Наляво се влиза в панела както преди.
+ * [up] е накъде води "нагоре" от най-горния ред (например към полето за търсене над мрежата); без него нагоре не излиза.
  */
 @OptIn(ExperimentalComposeUiApi::class)
-internal fun Modifier.stayInContent(): Modifier = this
+internal fun Modifier.stayInContent(up: FocusRequester? = null): Modifier = this
     .focusProperties {
         exit = { dir ->
-            if (dir == FocusDirection.Up || dir == FocusDirection.Down) FocusRequester.Cancel else FocusRequester.Default
+            when (dir) {
+                FocusDirection.Up -> up ?: FocusRequester.Cancel
+                FocusDirection.Down -> FocusRequester.Cancel
+                else -> FocusRequester.Default
+            }
         }
     }
     .focusGroup()

@@ -18,7 +18,8 @@ import kotlin.random.Random
  */
 object TrackerCheck {
 
-    class Result(val url: String, val ok: Boolean, val ms: Long, val note: String)
+    /** [skipped] - адресът не е UDP (http/https): тази проверка не може да го тества, затова не е „мъртъв“. */
+    class Result(val url: String, val ok: Boolean, val ms: Long, val note: String, val skipped: Boolean = false)
 
     /** Пакетът „connect“: магическото число, действие 0 и случаен номер на заявката. */
     fun connectPacket(txId: Int): ByteArray {
@@ -51,7 +52,7 @@ object TrackerCheck {
 
     /** Пробва два пъти (UDP губи пакети). [timeoutMs] е за всеки опит. */
     suspend fun check(url: String, timeoutMs: Int = 3000, tries: Int = 2): Result = withContext(Dispatchers.IO) {
-        val hp = parse(url) ?: return@withContext Result(url, false, 0, "не е UDP адрес")
+        val hp = parse(url) ?: return@withContext Result(url, false, 0, "не е UDP - не се проверява", skipped = true)
         val t0 = System.currentTimeMillis()
         val addr = try {
             InetAddress.getByName(hp.first)
@@ -89,5 +90,6 @@ object TrackerCheck {
     }
 
     /** "udp://tracker.opentrackr.org:1337/announce" -> "tracker.opentrackr.org" (за показване). */
-    fun shortName(url: String): String = parse(url)?.first ?: url
+    fun shortName(url: String): String =
+        parse(url)?.first ?: url.substringAfter("://").substringBefore('/').substringBefore(':').ifBlank { url }
 }

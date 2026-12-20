@@ -77,19 +77,26 @@ fun baseUrl(raw: String, default: String): String {
 }
 
 object Magnets {
+    // Най-добрите публични UDP тракери по ngosang/trackerslist (06.12.2026). Само UDP: проверката в Настройки
+    // → Тракери тества само тях.
     private val defaultTrackers = listOf(
         "udp://tracker.opentrackr.org:1337/announce",
-        "udp://open.demonii.com:1337/announce",
-        "udp://tracker.torrent.eu.org:451/announce",
         "udp://open.stealth.si:80/announce",
-        "udp://exodus.desync.com:6969/announce",
-        "udp://tracker.tiny-vps.com:6969/announce",
-        "udp://explodie.org:6969/announce",
-        "udp://opentracker.i2p.rocks:6969/announce",
-        "udp://tracker.dler.org:6969/announce",
-        "udp://p4p.arenabg.com:1337/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://open.demonii.com:1337/announce",
+        "udp://open.tracker.cl:1337/announce",
+        "udp://tracker.qu.ax:6969/announce",
+        "udp://tracker-udp.gbitt.info:80/announce",
+        "udp://tracker.corpscorp.online:80/announce",
         "udp://tracker.bittor.pw:1337/announce",
-        "udp://open.tracker.cl:1337/announce"
+        "udp://tracker.startwork.cv:1337/announce",
+        "udp://tracker.tryhackx.org:6969/announce",
+        "udp://tracker2.dler.org:80/announce",
+        "udp://tracker.ducks.party:1984/announce",
+        "udp://tracker.nyaa.vc:6969/announce",
+        "udp://explodie.org:6969/announce",
+        "udp://tracker.gmi.gd:6969/announce",
+        "udp://tracker.t-rb.org:6969/announce"
     )
 
     /** Тракерите, които се добавят към линковете: стандартните или свои от услугата за настройки. */
@@ -118,7 +125,9 @@ object Magnets {
         private set
 
     fun setDead(urls: Set<String>) {
-        dead = if (urls.size >= trackers.size) emptySet() else urls.map { norm(it) }.toSet()
+        // Ако не отговаря нито един UDP тракер, най-вероятно мрежата спира UDP - тогава не се изключва нищо.
+        val udp = trackers.count { it.trim().startsWith("udp://", ignoreCase = true) }
+        dead = if (urls.size >= udp) emptySet() else urls.map { norm(it) }.toSet()
     }
 
     private fun norm(u: String) = u.trim().trimEnd('/').lowercase(Locale.US)

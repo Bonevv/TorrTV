@@ -9,7 +9,7 @@ import app.torrtv.core.Prefs
  */
 object WebSources {
 
-    // Взети от проекта tvsites.
+    // Взети от проекта tvsites. Videasy е махнат: затвори на 15.09.2026.
     val defaultMovie = listOf(
         "https://vidsrc.sh/embed/movie/{tmdb}",
         "https://vidcore.org/embed/movie/{tmdb}",
@@ -22,7 +22,6 @@ object WebSources {
         "https://embed.vidrift.net/embed/movie/{tmdb}",
         "https://cinesrc.st/embed/movie/{tmdb}",
         "https://vidfast.to/embed/movie/{tmdb}",
-        "https://player.videasy.ws/embed/movie/{tmdb}",
         "https://stellar.rip/en/watch/embed/movie/{tmdb}",
         "https://flix.screenscape.me/embed?tmdb={tmdb}&type=movie",
         "https://vidy.st/movie/{tmdb}",
@@ -44,7 +43,6 @@ object WebSources {
         "https://embed.vidrift.net/embed/tv/{tmdb}/{season}/{episode}",
         "https://cinesrc.st/embed/tv/{tmdb}?s={season}&e={episode}",
         "https://vidfast.to/embed/tv/{tmdb}/{season}/{episode}",
-        "https://player.videasy.ws/embed/tv/{tmdb}/{season}/{episode}",
         "https://stellar.rip/en/watch/embed/tv/{tmdb}-{season}-{episode}",
         "https://flix.screenscape.me/embed?tmdb={tmdb}&type=tv&s={season}&e={episode}",
         "https://vidy.st/tv/{tmdb}/{season}/{episode}",

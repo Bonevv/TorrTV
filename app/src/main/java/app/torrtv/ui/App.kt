@@ -37,7 +37,7 @@ private class Sheet(val st: DetailState, val t: TorrentResult, val resumeMs: Lon
 fun App() {
     // Лекият режим се чете веднъж при старт (преди първия кадър): избраното от потребителя или, по подразбиране, според устройството.
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    remember { Look.lite = Graph.prefs.liteOn(app.torrtv.core.Device.isWeak(ctx)); 0 }
+    remember { Look.lite = Graph.prefs.liteOn(app.torrtv.core.Device.liteByDefault(ctx)); 0 }
     var tab by rememberSaveable { mutableStateOf(0) }
     val stack = remember { mutableStateListOf<DetailState>() }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
