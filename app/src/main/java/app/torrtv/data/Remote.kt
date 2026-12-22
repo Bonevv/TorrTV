@@ -33,7 +33,9 @@ object Remote {
         val name: String = "",
         val rev: String = "",
         val set: JSONObject? = null,
-        val waitSec: Int = 0
+        val waitSec: Int = 0,
+        /** Техническата причина при грешка във връзката (за екрана за вход, където дневникът не се вижда). */
+        val detail: String = ""
     ) {
         val ok: Boolean get() = err == Err.NONE
     }
@@ -68,11 +70,13 @@ object Remote {
             throw e
         } catch (e: javax.net.ssl.SSLException) {
             // Интернет има, но телевизорът не приема защитената връзка (стар Android или грешна дата).
-            app.torrtv.core.AppLog.d("sync", "защитената връзка не е приета: ${e.javaClass.simpleName}: ${e.message}")
-            Result(Err.CERT)
+            val d = detailOf(e)
+            app.torrtv.core.AppLog.d("sync", "защитената връзка не е приета: $d")
+            Result(Err.CERT, detail = d)
         } catch (e: Exception) {
-            app.torrtv.core.AppLog.d("sync", "няма връзка: ${e.javaClass.simpleName}: ${e.message}")
-            Result(Err.NETWORK)
+            val d = detailOf(e)
+            app.torrtv.core.AppLog.d("sync", "няма връзка: $d")
+            Result(if (isCert(e)) Err.CERT else Err.NETWORK, detail = d)
         }
     }
 
@@ -116,6 +120,34 @@ object Remote {
         Err.NETWORK -> "Няма връзка. Провери интернета и опитай пак."
         Err.CERT -> "Телевизорът не приема защитената връзка. Провери датата и часа в настройките му и опитай пак."
         Err.SERVER -> "Услугата не отговаря. Опитай по-късно."
+    }
+
+    /** Грешка в сертификата, дошла увита в друга (напр. CertificateException в IOException). */
+    private fun isCert(e: Throwable): Boolean =
+        generateSequence(e) { it.cause }.take(8).any { it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException }
+
+    /** Най-вътрешната причина с текст, кратко: "CertPathValidatorException: Trust anchor for certification path not found." */
+    fun detailOf(e: Throwable): String {
+        val chain = generateSequence(e) { it.cause }.take(8).toList()
+        val c = chain.lastOrNull { !it.message.isNullOrBlank() } ?: chain.last()
+        return (c.javaClass.simpleName + (c.message?.let { ": $it" } ?: "")).replace(Regex("\\s+"), " ").take(160)
+    }
+
+    /** Какво значи техническата причина, с думи. null - не се познава. */
+    fun detailHint(detail: String): String? {
+        val d = detail.lowercase(java.util.Locale.US)
+        return when {
+            "notyetvalid" in d || "not yet valid" in d || "not valid" in d || "expired" in d || "validity" in d ||
+                "validation time" in d || "timestamp check" in d ->
+                "Часовникът на телевизора е грешен: оправи датата и часа."
+            "trust anchor" in d || "certpath" in d || "unable to find valid certification" in d ->
+                "Телевизорът не познава издателя на сертификата."
+            "handshake" in d || "protocol" in d || "alert" in d || "cipher" in d ->
+                "Телевизорът и сървърът не се разбраха за вида защита (не е датата)."
+            "unknownhost" in d || "unable to resolve" in d -> "Адресът не се намира (DNS)."
+            "timeout" in d || "timed out" in d -> "Сървърът не отговори навреме."
+            else -> null
+        }
     }
 
     /** Добавя цифра към въвеждан номер или ПИН (най-много [max] цифри). */
