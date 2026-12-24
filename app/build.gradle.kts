@@ -68,6 +68,11 @@ android {
             // му и без да трие неговите „Любими“ и „Продължи гледане“.
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            // Само тестовият APK има и x86: така върви на емулатора в Android Studio (Android 7 ТВ образът е x86).
+            // Изданието за хората остава само ARM - нищо не се добавя към него.
+            ndk {
+                abiFilters += listOf("x86")
+            }
         }
     }
 
@@ -129,4 +134,5 @@ dependencies {
     implementation("org.libtorrent4j:libtorrent4j:2.1.0-38")
     implementation("org.libtorrent4j:libtorrent4j-android-arm:2.1.0-38")
     implementation("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-38")
+    debugImplementation("org.libtorrent4j:libtorrent4j-android-x86:2.1.0-38")
 }
