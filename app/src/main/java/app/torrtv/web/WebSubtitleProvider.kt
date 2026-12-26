@@ -35,7 +35,7 @@ class WebSubtitleProvider : SubtitleProvider {
             }
         }
         require(bytes.size <= 6 * 1024 * 1024) { "Прекалено голям файл" }
-        val text = SubText.decode(bytes, "bg")
+        val text = SubText.decode(bytes, j.optString("lang").ifBlank { "bg" })
         val ext = when {
             text.trimStart().startsWith("WEBVTT") -> "vtt"
             text.contains("[Script Info]", ignoreCase = true) -> "ass"
@@ -52,28 +52,35 @@ class WebSubtitleProvider : SubtitleProvider {
                 !h.startsWith("[") && !h.endsWith(".local") && h != "localhost" &&
                 !h.matches(Regex("(?:\\d{1,3}\\.){3}\\d{1,3}"))
         } catch (_: Exception) { false }
-        fun caption(json: String): SubtitleResult? = try {
+        /** Субтитри, които страницата показва (етикет <track>, JW Player, PlayerJS): адрес, страница, език, етикет. */
+        class Candidate(val url: String, val page: String, val lang: String, val label: String)
+
+        /**
+         * Съобщението от страницата → кандидат. Езикът е кодът от сайта или от етикета; "" значи, че ще се разбере
+         * от текста. Само публични адреси (не 127.0.0.1, не file:).
+         */
+        fun candidate(json: String): Candidate? = try {
             val j = JSONObject(json)
-            val lang = j.optString("lang").lowercase()
-            val label = j.optString("label")
-            if (lang.isNotBlank() && lang !in setOf("bg", "bul", "bg-bg")) null
-            else if (lang !in setOf("bg", "bul", "bg-bg") && !Regex("(?iu)българ|bulgarian").containsMatchIn(label)) null
-            else if (!publicUrl(j.optString("url")) || !publicUrl(j.optString("page"))) null
-            else SubtitleResult("web_track", "Субтитри от сайта", "bg", label.ifBlank { "Български · от сайта" },
-                JSONObject().put("url", j.getString("url")).put("page", j.getString("page")).toString(), 0, false, false)
+            val url = j.optString("url")
+            val page = j.optString("page")
+            val label = j.optString("label").take(80)
+            if (!publicUrl(url) || !publicUrl(page)) null
+            else {
+                val lang = SiteSubs.normLang(j.optString("lang")).ifBlank { SiteSubs.langFromName(label).ifBlank { SiteSubs.langFromName(url) } }
+                Candidate(url, page, lang, label)
+            }
         } catch (_: Exception) { null }
+
         val probeScript = """
             (function(){
               if(window.__torrtvSubs)return;window.__torrtvSubs=true;
               var seen={},count=0;
               function emit(url,lang,label){
-                if(lang&&!/^(bg|bul|bg-bg)${'$'}/i.test(lang))return;
-                if(!lang&&!/българ|bulgarian/i.test(label||''))return;
-                if(!url||seen[url]||count>=16)return;seen[url]=true;count++;
+                if(!url||!/^https?:/i.test(url)||seen[url]||count>=24)return;seen[url]=true;count++;
                 console.info('TORRTV_SUB:'+JSON.stringify({url:url,page:location.href,lang:lang||'',label:label||''}));
               }
               function scan(){
-                document.querySelectorAll('track[src]').forEach(function(t){emit(t.src,t.srclang,t.label);});
+                document.querySelectorAll('track[src]').forEach(function(t){if(!/^(metadata|chapters|descriptions)${'$'}/i.test(t.kind||''))emit(t.src,t.srclang,t.label);});
                 try {
                   var raw = typeof playerjsSubtitle==='string' ? playerjsSubtitle : '';
                   raw.split(',').forEach(function(part){var m=part.match(/^\[([^\]]+)\](https?:\/\/.+)${'$'}/);if(m)emit(m[2],'',m[1]);});
@@ -86,8 +93,11 @@ class WebSubtitleProvider : SubtitleProvider {
                 }}catch(e){}
               }
               window.__torrtvScanSubs=scan;
-              var scheduled=false;new MutationObserver(function(){if(scheduled)return;scheduled=true;setTimeout(function(){scheduled=false;scan();},250);}).observe(document,{childList:true,subtree:true});
-              setInterval(scan,2000);scan();
+              // Най-много веднъж в секунда и само първите 3 минути: страницата на плеъра се променя непрекъснато.
+              var scheduled=false,mo=new MutationObserver(function(){if(scheduled)return;scheduled=true;setTimeout(function(){scheduled=false;scan();},1000);});
+              mo.observe(document,{childList:true,subtree:true});
+              var iv=setInterval(scan,3000);scan();
+              setTimeout(function(){mo.disconnect();clearInterval(iv);},180000);
             })();
         """.trimIndent()
     }

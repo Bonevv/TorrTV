@@ -55,6 +55,11 @@ fun App() {
     LaunchedEffect(Unit) { Graph.bgWeb.restore() }
     // Първото пускане в новия месец: тиха проверка за нови настройки (само ако приложението е свързано с профил).
     LaunchedEffect(Unit) { Graph.sync.monthlyCheck() }
+    // На 15 дни, тихо: кои уеб сайтове за филми и сериали отговарят от този телевизор (мъртвите отиват най-долу).
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(45_000)
+        app.torrtv.web.WebHealth.maybeCheck(Graph.prefs)
+    }
 
     // Дума, изпратена от страницата на телефона: отваря се търсенето и се показват резултатите.
     val remote = Graph.search.remoteStamp

@@ -128,7 +128,7 @@ fun SourcePicker(
                     itemsIndexed(web.filter{!bgOnly || it.bgAudio}, key = { _, s -> s.key }) { _, s ->
                         PickRow(
                             left = if (s.bgAudio) "🇧🇬" else "WEB", title = s.host,
-                            sub = s.summary,
+                            sub = webLine(s, st),
                             right = "▶", rightColor = C.accent
                         ) { onDismiss(); onWeb(web.indexOfFirst{it.key==s.key}) }
                     }

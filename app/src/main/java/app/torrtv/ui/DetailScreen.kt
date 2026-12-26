@@ -523,6 +523,12 @@ private fun EpisodesPane(st: DetailState, d: Detail) {
     }
 }
 
+/** Описанието на уеб източника плюс какво се знае от този телевизор: работи ли, вграден плеър, субтитри от сайта. */
+internal fun webLine(s: WebSources.Source, st: DetailState): String {
+    val extra = app.torrtv.web.WebHealth.note(s, app.torrtv.web.WebHealth.titleKey(st.type == MediaType.TV, st.id))
+    return if (extra.isBlank()) s.summary else s.summary + " · " + extra
+}
+
 @Composable
 private fun WebPane(st: DetailState, web: List<WebSources.Source>, webOn: Boolean) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -556,7 +562,7 @@ private fun WebPane(st: DetailState, web: List<WebSources.Source>, webOn: Boolea
                     itemsIndexed(shown, key = { _, s -> s.key }) { _, s ->
                         PickRow(
                             left = if (s.bgAudio) "🇧🇬" else "WEB", title = s.host,
-                            sub = s.summary,
+                            sub = webLine(s, st),
                             right = "▶", rightColor = C.accent
                         ) { app.torrtv.web.WebPlay.open(ctx, web, web.indexOfFirst{it.key==s.key}, st.webRequest()) }
                     }

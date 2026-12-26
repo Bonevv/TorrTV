@@ -40,6 +40,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import app.torrtv.core.AppLog
 import app.torrtv.state.Graph
 import java.io.ByteArrayInputStream
+import kotlin.concurrent.thread
 
 /**
  * Гледане от уеб сайт: страницата се отваря в WebView, реклами и изскачащи прозорци се блокират, а курсорът се
@@ -50,7 +51,10 @@ import java.io.ByteArrayInputStream
  */
 class WebSourceActivity : AppCompatActivity() {
 
-    private class Cap(val url: String, val headers: Map<String, String>, val playlist: Boolean)
+    /** Намерено видео: адрес, заглавките на страницата и вид (плейлист HLS/DASH или файл). */
+    private class Cap(val url: String, val headers: Map<String, String>, val kind: Int) {
+        val playlist: Boolean get() = kind != StreamCheck.FILE
+    }
 
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var root: FrameLayout
@@ -66,6 +70,7 @@ class WebSourceActivity : AppCompatActivity() {
     private val originalPlayer get() = sources.getOrNull(idx)?.originalPlayer == true
     private val stayOnSite get() = pending?.stayOnSite == true
     private val playerScript by lazy { assets.open("bg-player.js").bufferedReader().use { it.readText() } }
+    private val mediaScript by lazy { assets.open("web-media.js").bufferedReader().use { it.readText() } }
 
     private var sources: List<WebSources.Source> = emptyList()
     private var idx = 0
@@ -84,6 +89,37 @@ class WebSourceActivity : AppCompatActivity() {
     private var movedBase: String? = null
     private var blockedCount = 0
 
+    /** Брояч на зарежданията: закъснели отговори от предишния сайт не пипат следващия. */
+    @Volatile
+    private var loadGen = 0
+    private var loadStarted = 0L
+    private var lastProgress = 0
+    private var jsErrors = 0
+    /** Видео над 5 минути тръгна в самата страница (за подредбата на сайтовете). */
+    private var playedHere = false
+    /** Проверка на намереното видео: реклама ли е, защитено ли е. */
+    private var checking = false
+    private val capQueue = ArrayDeque<Cap>()
+    private val capSeen = HashSet<String>()
+    /** Последното намерено видео, дори да не е минало проверката (за ръчно пускане от менюто). */
+    private var lastCandidate: Cap? = null
+    private var lockedNote: String? = null
+    private var lockedHinted = false
+    /** Заглавките на последните заявки на страницата: с тях се тегли видеото, намерено по съдържание. */
+    private val seenHeaders = object : LinkedHashMap<String, Map<String, String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>?) = size > 300
+    }
+    private val subSeen = HashSet<String>()
+    private var subChecks = 0
+    private var subWaits = 0
+    private var netScript: androidx.webkit.ScriptHandler? = null
+    private val titleKey by lazy {
+        pending?.req?.media?.let { WebHealth.titleKey(it.type == app.torrtv.data.MediaType.TV, it.id) }
+    }
+    /** Обикновен уеб плеър (не БГ сайт и не директно видео): само той се следи и подрежда. */
+    private val tracked: Boolean
+        get() = sources.getOrNull(idx)?.let { !it.playerOnly && !it.originalPlayer && !it.direct && !it.bgAudio } == true
+
     // курсор
     private var cx = 0f
     private var cy = 0f
@@ -97,9 +133,16 @@ class WebSourceActivity : AppCompatActivity() {
     /** Размери за екран с плътност 2 (1080p телевизор), пренесени към действителната плътност - като текста (sp). */
     private fun px(v: Int): Int = (v * density / 2f).toInt()
 
-    private val loadTimeout = Runnable {
-        if (!pageDone) {
-            AppLog.d("web", "${sources[idx].host}: не се зареди за 25 секунди")
+    private val loadTimeout = object : Runnable {
+        override fun run() {
+            if (pageDone) return
+            val waited = SystemClock.uptimeMillis() - loadStarted
+            // Страницата се зарежда, но бавно (слаб телевизор, тежка страница): още време, най-много 25 секунди общо.
+            if (lastProgress >= 40 && waited < 25_000) {
+                ui.postDelayed(this, 25_000 - waited)
+                return
+            }
+            AppLog.d("web", "${sources[idx].host}: не се зареди за ${waited / 1000} секунди")
             nextSource("не се зареди")
         }
     }
@@ -177,6 +220,8 @@ class WebSourceActivity : AppCompatActivity() {
         w.webViewClient = client
         w.webChromeClient = chrome
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            // По-малко работа за телевизора: съобщенията на страницата за отстраняване на грешки не се пращат никъде.
+            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, QUIET_JS, setOf("*"))
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, WebSubtitleProvider.probeScript, setOf("*"))
             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w,
                 "window.__torrtvPlayerOnly=" + playerOnly + ";window.__torrtvOriginalPlayer=" + originalPlayer + ";" + playerScript, setOf("*"))
@@ -256,11 +301,28 @@ class WebSourceActivity : AppCompatActivity() {
         pageUrl = null
         asked = false
         hinted = false
+        loadGen++
+        loadStarted = SystemClock.uptimeMillis()
+        lastProgress = 0
+        jsErrors = 0
+        playedHere = false
+        checking = false
+        capQueue.clear()
+        capSeen.clear()
+        lastCandidate = null
+        lockedNote = null
+        lockedHinted = false
+        synchronized(seenHeaders) { seenHeaders.clear() }
+        subSeen.clear()
+        subChecks = 0
+        subWaits = 0
+        updateNetScript()
         cancelCountdown()
         ui.removeCallbacks(mp4Wait)
         ui.removeCallbacks(loadTimeout)
         ui.removeCallbacks(playerTimeout)
-        ui.postDelayed(loadTimeout, 25_000)
+        // Мъртъв сайт се прескача за 12 секунди (БГ плеърите имат повече стъпки - 25).
+        ui.postDelayed(loadTimeout, if (playerOnly) 25_000 else 12_000)
         if (playerOnly) ui.postDelayed(playerTimeout, 25_000)
         updateBar("зарежда…")
         AppLog.d("web", "зареждам ${src.label} (${idx + 1}/${sources.size})")
@@ -276,7 +338,35 @@ class WebSourceActivity : AppCompatActivity() {
         web?.loadDataWithBaseURL(referer.substringBefore('#'), BgPlayerPresentation.shell(url), "text/html", "utf-8", null)
     }
 
+    /** Търсенето на видео по съдържание е само за обикновените сайтове; БГ сайтовете остават както са. */
+    private fun updateNetScript() {
+        val w = web ?: return
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        if (originalPlayer) {
+            netScript?.remove()
+            netScript = null
+        } else if (netScript == null) {
+            netScript = try {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, mediaScript, setOf("*"))
+            } catch (e: Exception) {
+                AppLog.w("web", "скриптът за видео не се сложи", e)
+                null
+            }
+        }
+    }
+
+    /**
+     * Излизане от сайта към друг: ако не е тръгнало видео, за подредбата това е неуспех. Само изрична причина
+     * (грешка, не се зареди) или ръчна смяна след заредена страница; „Назад“ не се брои.
+     */
+    private fun leaving(why: String) {
+        if (!tracked || playedHere || handedOff) return
+        if (why.isNotBlank()) WebHealth.failed(sources[idx].host, why)
+        else if (pageDone) WebHealth.failed(sources[idx].host, "сменен без видео")
+    }
+
     private fun nextSource(why: String) {
+        leaving(why)
         if (playerOnly) {
             if (why.isNotBlank()) failedPlayers.add(sources[idx].key)
             val next = (1 until sources.size).map { (idx + it) % sources.size }
@@ -320,7 +410,11 @@ class WebSourceActivity : AppCompatActivity() {
                 blockedCount++
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
-            maybeRecord(r)
+            if (!originalPlayer && !handedOff) {
+                remember(r)
+                maybeRecord(r)
+                maybeSub(r)
+            }
             return null
         }
 
@@ -400,12 +494,26 @@ class WebSourceActivity : AppCompatActivity() {
                 return true
             }
             if (text.startsWith("TORRTV_SUB:")) {
-                WebSubtitleProvider.caption(text.removePrefix("TORRTV_SUB:"))?.let {
-                    if (siteSubtitles.size < 16) siteSubtitles[it.uid] = it
+                WebSubtitleProvider.candidate(text.removePrefix("TORRTV_SUB:"))?.let { c ->
+                    offerSub(c.url, c.page, headersFor(c.url, c.page), c.lang, c.label)
                 }
                 return true
             }
-            return super.onConsoleMessage(message)
+            if (text.startsWith("TORRTV_MEDIA:")) {
+                onMediaMessage(text.removePrefix("TORRTV_MEDIA:"))
+                return true
+            }
+            if (text.startsWith("TORRTV_PLAYING:")) {
+                onPagePlaying()
+                return true
+            }
+            // Грешките на страницата (счупен плеър, стар браузър): първите няколко отиват в дневника.
+            if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR && jsErrors < 6) {
+                jsErrors++
+                AppLog.d("web", "грешка в страницата: ${text.take(160)} (${message.sourceId().substringAfterLast('/').take(40)}:${message.lineNumber()})")
+            }
+            // Останалото от страницата не отива в системния дневник: по-малко работа за телевизора.
+            return true
         }
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean = false // без изскачащи прозорци
 
@@ -431,6 +539,7 @@ class WebSourceActivity : AppCompatActivity() {
                 ui.removeCallbacks(loadTimeout)
                 updateBar("готово · блокирани реклами: $blockedCount")
             } else if (!pageDone) updateBar("зарежда $newProgress%")
+            lastProgress = newProgress
         }
 
         // Видео на цял екран от страницата
@@ -457,14 +566,8 @@ class WebSourceActivity : AppCompatActivity() {
 
     // ---------- Прихващане на видео поток ----------
 
-    private fun maybeRecord(r: WebResourceRequest) {
-        if (originalPlayer) return
-        if (handedOff) return
-        val url = r.url.toString()
-        val kind = mediaKind(url)
-        if (kind == 0) return
-        val low = url.lowercase()
-        if (SKIP_HINTS.any { low.contains(it) }) return
+    /** Referer, Origin и User-Agent на заявката - същите заглавки трябват и на вградения плеър. */
+    private fun pickHeaders(r: WebResourceRequest): Map<String, String> {
         val h = HashMap<String, String>()
         r.requestHeaders?.forEach { (k, v) ->
             when {
@@ -475,20 +578,194 @@ class WebSourceActivity : AppCompatActivity() {
         }
         val pu = pageUrl
         if (!h.containsKey("Referer") && pu != null) h["Referer"] = pu
-        ui.post {
-            if (handedOff) return@post
-            val cur = captured
-            // Плейлистът е по-добър от видео файл; първият плейлист (главният) се пази.
-            if (cur != null && (cur.playlist || kind != 1)) return@post
-            AppLog.d("web", "поток: ${if (kind == 1) "плейлист" else "mp4"} от ${r.url.host}")
-            captured = Cap(url, h, kind == 1)
-            pageDone = true
-            ui.removeCallbacks(loadTimeout)
-            if (kind == 1) onCaptured() else {
-                ui.removeCallbacks(mp4Wait)
-                ui.postDelayed(mp4Wait, 8000)
+        return h
+    }
+
+    private fun remember(r: WebResourceRequest) {
+        val u = r.url.toString()
+        if (!u.startsWith("http")) return
+        val h = pickHeaders(r)
+        synchronized(seenHeaders) { seenHeaders[u] = h }
+    }
+
+    /** Заглавките за адрес, съобщен от страницата: от самата заявка, иначе от рамката, която го е поискала. */
+    private fun headersFor(url: String, page: String): Map<String, String> {
+        synchronized(seenHeaders) { seenHeaders[url] }?.let { return it }
+        val h = HashMap<String, String>()
+        val ref = page.ifBlank { pageUrl.orEmpty() }
+        if (ref.startsWith("http")) {
+            h["Referer"] = ref
+            val o = originOf(ref)
+            if (o != null && o != originOf(url)) h["Origin"] = o
+        }
+        return h
+    }
+
+    private fun originOf(u: String): String? = try {
+        val x = Uri.parse(u)
+        if (x.scheme == null || x.host == null) null else x.scheme + "://" + x.host + (if (x.port > 0) ":" + x.port else "")
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun maybeRecord(r: WebResourceRequest) {
+        val url = r.url.toString()
+        val kind = streamKind(url)
+        if (kind == 0) return
+        val low = url.lowercase()
+        if (SKIP_HINTS.any { low.contains(it) }) return
+        val h = pickHeaders(r)
+        val gen = loadGen
+        ui.post { if (gen == loadGen) offer(Cap(url, h, kind)) }
+    }
+
+    /** Файл със субтитри, поискан от плеъра на страницата (.vtt, .srt, .ass). */
+    private fun maybeSub(r: WebResourceRequest) {
+        val url = r.url.toString()
+        if (!SiteSubs.isSubUrl(url)) return
+        val h = pickHeaders(r)
+        val page = h["Referer"] ?: pageUrl ?: return
+        val gen = loadGen
+        ui.post { if (gen == loadGen) offerSub(url, page, h, SiteSubs.langFromName(url), "") }
+    }
+
+    /** Видео, познато в страницата по съдържанието (плейлист без .m3u8 в адреса) или по дълъг <video>. */
+    private fun onMediaMessage(json: String) {
+        if (originalPlayer || handedOff) return
+        val j = try {
+            org.json.JSONObject(json)
+        } catch (_: Exception) {
+            return
+        }
+        val url = j.optString("url")
+        if (!WebSubtitleProvider.publicUrl(url) || AdBlock.isBlocked(Uri.parse(url).host)) return
+        val low = url.lowercase()
+        if (SKIP_HINTS.any { low.contains(it) }) return
+        val kind = when (j.optInt("kind")) {
+            1 -> StreamCheck.HLS
+            3 -> StreamCheck.DASH
+            2 -> StreamCheck.FILE
+            else -> return
+        }
+        offer(Cap(url, headersFor(url, j.optString("page")), kind))
+    }
+
+    /** Видеото тръгна в самата страница: сайтът работи (за подредбата). */
+    private fun onPagePlaying() {
+        if (playedHere || originalPlayer) return
+        playedHere = true
+        if (tracked) WebHealth.played(sources[idx].host, titleKey, native = false)
+    }
+
+    /** Ново видео от страницата: първо се проверява (реклама ли е, защитено ли е) и тогава се предлага. */
+    private fun offer(c: Cap) {
+        if (handedOff || originalPlayer) return
+        if (capSeen.size >= 60 || !capSeen.add(c.url)) return
+        if (lastCandidate?.playlist != true || c.playlist) lastCandidate = c
+        AppLog.d("web", "поток: ${kindName(c.kind)} от ${Uri.parse(c.url).host}")
+        pageDone = true
+        ui.removeCallbacks(loadTimeout)
+        if (c.playlist) capQueue.addFirst(c) else capQueue.addLast(c)
+        pump()
+    }
+
+    private fun pump() {
+        if (checking || handedOff) return
+        val have = captured
+        // Плейлистът е по-добър от видео файл; първият проверен плейлист се пази.
+        if (have != null && have.playlist) {
+            capQueue.clear()
+            return
+        }
+        var next = capQueue.removeFirstOrNull() ?: return
+        while (have != null && !next.playlist) next = capQueue.removeFirstOrNull() ?: return
+        checking = true
+        val gen = loadGen
+        val headers = streamHeaders(next)
+        thread(isDaemon = true, name = "stream-check") {
+            val v = StreamCheck.check(next.url, next.kind, headers)
+            ui.post {
+                if (gen != loadGen || isFinishing || isDestroyed) return@post
+                checking = false
+                onVerdict(next, v)
+                pump()
             }
         }
+    }
+
+    private fun onVerdict(c: Cap, v: StreamCheck.Verdict) {
+        AppLog.d("web", "проверка на видеото (${kindName(c.kind)}): ${v.note}")
+        when {
+            v.ok -> {
+                val found = if (v.kind != 0 && v.kind != c.kind) Cap(c.url, c.headers, v.kind) else c
+                captured = found
+                ui.removeCallbacks(mp4Wait)
+                if (found.playlist) onCaptured() else ui.postDelayed(mp4Wait, 8000)
+            }
+            v.locked -> {
+                lockedNote = v.note
+                if (tracked) WebHealth.nativeFailed(sources[idx].host)
+                if (!lockedHinted && !stayOnSite) {
+                    lockedHinted = true
+                    showBanner("Това видео се гледа само в плеъра на сайта (${v.note}).", 6000)
+                }
+            }
+            // Реклама, трейлър или откъс: чака се следващото видео от страницата.
+            else -> Unit
+        }
+    }
+
+    /** Субтитри от страницата: свалят се, проверява се дали са цели и на какъв език са, и влизат най-отгоре. */
+    private fun offerSub(url: String, page: String, headers: Map<String, String>, lang: String, label: String) {
+        if (handedOff || originalPlayer || !WebSubtitleProvider.publicUrl(url)) return
+        if (lang.isNotBlank() && lang !in SiteSubs.WANTED) return
+        if (subSeen.size >= 24 || !subSeen.add(url)) return
+        subChecks++
+        val gen = loadGen
+        val host = sources[idx].host
+        val h = HashMap(headers)
+        if (!h.containsKey("User-Agent")) h["User-Agent"] = DESKTOP_UA
+        thread(isDaemon = true, name = "site-subs") {
+            val a = try {
+                SiteSubs.inspect(url, h, lang)
+            } catch (_: Exception) {
+                null
+            }
+            ui.post {
+                if (gen != loadGen) return@post
+                subChecks--
+                if (a == null || !a.ok) {
+                    AppLog.d("web", "субтитри от сайта - прескочени: ${a?.note ?: "не се отвориха"}")
+                    return@post
+                }
+                // Езикът от самия текст е по-сигурен от етикета на сайта.
+                val final = a.lang.ifBlank { lang }
+                if (final !in SiteSubs.WANTED || siteSubtitles.size >= 16) return@post
+                val r = SiteSubs.result(url, page, final, host, label)
+                siteSubtitles[r.uid] = r
+                AppLog.d("web", "субтитри от сайта: $final (${a.note})")
+                WebHealth.subs(host, final)
+            }
+        }
+    }
+
+    /** Заглавките за вградения плеър: тези на страницата плюс бисквитките ѝ. */
+    private fun streamHeaders(c: Cap): Map<String, String> {
+        val headers = HashMap(c.headers)
+        val cookie = try {
+            CookieManager.getInstance().getCookie(c.url)
+        } catch (_: Exception) {
+            null
+        }
+        if (!cookie.isNullOrBlank() && !headers.containsKey("Cookie")) headers["Cookie"] = cookie
+        if (!headers.containsKey("User-Agent")) headers["User-Agent"] = DESKTOP_UA
+        return headers
+    }
+
+    private fun kindName(kind: Int) = when (kind) {
+        StreamCheck.HLS -> "плейлист"
+        StreamCheck.DASH -> "DASH"
+        else -> "видео файл"
     }
 
     /** Страницата пусна видео: според настройката питаме, прехвърляме сами или само подсказваме. */
@@ -527,7 +804,8 @@ class WebSourceActivity : AppCompatActivity() {
             .setTitle("Видеото е намерено")
             .setMessage(
                 "От ${sources[idx].host}.\n\nДа се пусне ли във вградения плеър? Там няма реклами, има твоите субтитри " +
-                    "(с избор и синхрон) и таймер за заспиване."
+                    "(с избор и синхрон) и таймер за заспиване." +
+                    (if (siteSubtitles.isNotEmpty()) " Субтитрите от сайта също идват." else "")
             )
             .setPositiveButton("Вграден плеър") { _, _ -> handOff() }
             .setNegativeButton("Остани на сайта") { _, _ -> stay() }
@@ -553,32 +831,35 @@ class WebSourceActivity : AppCompatActivity() {
         banner.visibility = View.GONE
     }
 
-    /** Предава потока на вградения плеър (със субтитри и със заглавките на страницата) и затваря тази страница. */
-    private fun handOff() {
-        if (originalPlayer) return
-        val c = captured
+    /**
+     * Предава потока на вградения плеър (със субтитри и със заглавките на страницата) и затваря тази страница.
+     * [manual] - избрано от менюто: тогава може и видео, което проверката не е потвърдила.
+     */
+    private fun handOff(manual: Boolean = false) {
+        if (originalPlayer || handedOff) return
+        val c = captured ?: lastCandidate?.takeIf { manual }
         val p = pending
-        if (c == null || p == null || handedOff) {
+        if (c == null || p == null) {
             Toast.makeText(this, "Още не е намерено видео - пусни го в самата страница.", Toast.LENGTH_LONG).show()
+            return
+        }
+        // Субтитрите от сайта още се проверяват: малко изчакване (най-много около 2 секунди).
+        if (subChecks > 0 && subWaits < 7) {
+            subWaits++
+            if (subWaits == 1) showBanner("Взимам субтитрите от сайта…", 2500)
+            ui.postDelayed({ handOff(manual) }, 300)
             return
         }
         handedOff = true
         cancelCountdown()
-        val headers = HashMap(c.headers)
-        val cookie = try {
-            CookieManager.getInstance().getCookie(c.url)
-        } catch (_: Exception) {
-            null
-        }
-        if (!cookie.isNullOrBlank() && !headers.containsKey("Cookie")) headers["Cookie"] = cookie
-        if (!headers.containsKey("User-Agent")) headers["User-Agent"] = DESKTOP_UA
-        AppLog.d("web", "предавам на вградения плеър: ${Uri.parse(c.url).host}")
-        val captions = siteSubtitles.values.toList()
+        val headers = streamHeaders(c)
+        AppLog.d("web", "предавам на вградения плеър: ${Uri.parse(c.url).host}" + if (c === captured) "" else " (непроверено)")
+        val captions = siteSubtitles.values.sortedBy { if (it.lang == "bg") 0 else 1 }
         val req = p.req.copy(
             allSubs = (captions + p.req.allSubs).distinctBy { it.uid },
-            subs = if (Graph.prefs.subAuto && captions.isNotEmpty()) captions.take(1) else p.req.subs
+            subs = if (Graph.prefs.subAuto) SiteSubs.pick(captions, p.req.subs) else p.req.subs
         )
-        Graph.stream.playWeb(c.url, headers, req, sources[idx].host)
+        Graph.stream.playWeb(c.url, headers, req, sources[idx].host, StreamCheck.mime(c.kind))
         finish()
     }
 
@@ -586,7 +867,12 @@ class WebSourceActivity : AppCompatActivity() {
 
     private fun showMenu() {
         val items = ArrayList<String>()
-        if (!originalPlayer) items.add(if (captured != null) "Пусни във вградения плеър" else "Вграден плеър (още няма намерено видео)")
+        if (!originalPlayer) items.add(when {
+            captured != null -> "Пусни във вградения плеър"
+            lockedNote != null -> "Пусни във вградения плеър (защитено - може да не тръгне)"
+            lastCandidate != null -> "Пусни във вградения плеър (непроверено)"
+            else -> "Вграден плеър (още няма намерено видео)"
+        })
         items.add(if (playerOnly) "Следващ плеър" else "Следващ сайт")
         items.add("Презареди")
         sources.forEachIndexed { i, s -> items.add((if (i == idx) "●  " else "○  ") + s.label) }
@@ -596,12 +882,14 @@ class WebSourceActivity : AppCompatActivity() {
             .setItems(items.toTypedArray()) { _, which ->
                 val offset = if (originalPlayer) 0 else 1
                 when {
-                    !originalPlayer && which == 0 -> handOff()
+                    !originalPlayer && which == 0 -> handOff(manual = true)
                     which == offset -> nextSource("")
                     which == offset + 1 -> load()
                     which == items.size - 1 -> finish()
                     else -> {
-                        idx = which - offset - 2
+                        val to = which - offset - 2
+                        if (to != idx) leaving("")
+                        idx = to
                         load()
                     }
                 }
@@ -768,6 +1056,7 @@ class WebSourceActivity : AppCompatActivity() {
         ui.removeCallbacksAndMessages(null)
         val w = web
         web = null
+        netScript = null
         if (w != null) {
             try {
                 w.stopLoading()
@@ -796,6 +1085,24 @@ class WebSourceActivity : AppCompatActivity() {
 
         // Адреси, които приличат на реклами, субтитри или миниатюри, а не на самото видео.
         private val SKIP_HINTS = listOf("/ads/", "/ad/", "preroll", "adserver", "vast", "tracking", "/subtitle", "thumbnail", "/thumb", "sprite", "preview", "trailer")
+
+        // Тихата конзола: страницата не праща съобщения за отстраняване на грешки (info и error остават).
+        private const val QUIET_JS = "(function(){try{var c=window.console;if(!c||c.__torrtvQuiet)return;c.__torrtvQuiet=true;var n=function(){};" +
+            "['log','debug','table','dir','dirxml','clear','trace','group','groupCollapsed','groupEnd','count','countReset','time','timeEnd','timeLog','profile','profileEnd','warn']" +
+            ".forEach(function(k){try{c[k]=n}catch(e){}});}catch(e){}})();"
+
+        /** Видът по адреса: HLS (.m3u8), DASH (.mpd), видео файл (.mp4) или 0. */
+        fun streamKind(url: String): Int {
+            var kind = 0
+            var i = url.indexOf('.')
+            while (i >= 0) {
+                if (url.regionMatches(i, ".m3u8", 0, 5, ignoreCase = true)) return StreamCheck.HLS
+                if (url.regionMatches(i, ".mpd", 0, 4, ignoreCase = true)) return StreamCheck.DASH
+                if (url.regionMatches(i, ".mp4", 0, 4, ignoreCase = true)) kind = StreamCheck.FILE
+                i = url.indexOf('.', i + 1)
+            }
+            return kind
+        }
 
         /** 1 = плейлист (.m3u8, .mpd), 2 = видео файл (.mp4), 0 = друго. */
         fun mediaKind(url: String): Int {

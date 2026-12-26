@@ -33,9 +33,7 @@ object Remote {
         val name: String = "",
         val rev: String = "",
         val set: JSONObject? = null,
-        val waitSec: Int = 0,
-        /** Техническата причина при грешка във връзката (за екрана за вход, където дневникът не се вижда). */
-        val detail: String = ""
+        val waitSec: Int = 0
     ) {
         val ok: Boolean get() = err == Err.NONE
     }
@@ -59,24 +57,27 @@ object Remote {
         }
     }
 
-    /** Пита услугата. [have] е ревизията, която вече имаме ("" при първо влизане). */
-    suspend fun sync(num: String, pin: String, have: String, version: String): Result {
+    /**
+     * Пита услугата. [have] е ревизията, която вече имаме ("" при първо влизане). [health] - проверката на уеб
+     * сайтовете от този телевизор (кои не отговарят); старата услуга просто не я чете.
+     */
+    suspend fun sync(num: String, pin: String, have: String, version: String, health: JSONObject? = null): Result {
         if (!enabled) return Result(Err.SERVER)
         return try {
-            val body = JSONObject().put("n", num).put("p", pin).put("have", have).put("v", version).toString()
+            val json = JSONObject().put("n", num).put("p", pin).put("have", have).put("v", version)
+            if (health != null) json.put("h", health)
+            val body = json.toString()
             val r = Http.postJsonRaw(URL.trimEnd('/') + "/api/sync", body)
             parse(r.code, r.body)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: javax.net.ssl.SSLException) {
             // Интернет има, но телевизорът не приема защитената връзка (стар Android или грешна дата).
-            val d = detailOf(e)
-            app.torrtv.core.AppLog.d("sync", "защитената връзка не е приета: $d")
-            Result(Err.CERT, detail = d)
+            app.torrtv.core.AppLog.d("sync", "защитената връзка не е приета: ${e.javaClass.simpleName}: ${e.message}")
+            Result(Err.CERT)
         } catch (e: Exception) {
-            val d = detailOf(e)
-            app.torrtv.core.AppLog.d("sync", "няма връзка: $d")
-            Result(if (isCert(e)) Err.CERT else Err.NETWORK, detail = d)
+            app.torrtv.core.AppLog.d("sync", "няма връзка: ${e.javaClass.simpleName}: ${e.message}")
+            Result(Err.NETWORK)
         }
     }
 
@@ -120,34 +121,6 @@ object Remote {
         Err.NETWORK -> "Няма връзка. Провери интернета и опитай пак."
         Err.CERT -> "Телевизорът не приема защитената връзка. Провери датата и часа в настройките му и опитай пак."
         Err.SERVER -> "Услугата не отговаря. Опитай по-късно."
-    }
-
-    /** Грешка в сертификата, дошла увита в друга (напр. CertificateException в IOException). */
-    private fun isCert(e: Throwable): Boolean =
-        generateSequence(e) { it.cause }.take(8).any { it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException }
-
-    /** Най-вътрешната причина с текст, кратко: "CertPathValidatorException: Trust anchor for certification path not found." */
-    fun detailOf(e: Throwable): String {
-        val chain = generateSequence(e) { it.cause }.take(8).toList()
-        val c = chain.lastOrNull { !it.message.isNullOrBlank() } ?: chain.last()
-        return (c.javaClass.simpleName + (c.message?.let { ": $it" } ?: "")).replace(Regex("\\s+"), " ").take(160)
-    }
-
-    /** Какво значи техническата причина, с думи. null - не се познава. */
-    fun detailHint(detail: String): String? {
-        val d = detail.lowercase(java.util.Locale.US)
-        return when {
-            "notyetvalid" in d || "not yet valid" in d || "not valid" in d || "expired" in d || "validity" in d ||
-                "validation time" in d || "timestamp check" in d ->
-                "Часовникът на телевизора е грешен: оправи датата и часа."
-            "trust anchor" in d || "certpath" in d || "unable to find valid certification" in d ->
-                "Телевизорът не познава издателя на сертификата."
-            "handshake" in d || "protocol" in d || "alert" in d || "cipher" in d ->
-                "Телевизорът и сървърът не се разбраха за вида защита (не е датата)."
-            "unknownhost" in d || "unable to resolve" in d -> "Адресът не се намира (DNS)."
-            "timeout" in d || "timed out" in d -> "Сървърът не отговори навреме."
-            else -> null
-        }
     }
 
     /** Добавя цифра към въвеждан номер или ПИН (най-много [max] цифри). */

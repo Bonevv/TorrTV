@@ -126,7 +126,16 @@
         if (mediaUrl && !/trailer|preroll|doubleclick|\/ads\//i.test(mediaUrl) && !nativeVideo.closest('.trailer,[data-player="trailer"]') && shown(video) && isolate(video)) { sent = true; emit({ready: true}); }
     }
     window.__torrtvFindPlayer = scan;
-    new MutationObserver(function () { try { scan(); } catch (e) {} }).observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'aria-selected', 'data-state']});
+    // Търсенето върви само докато плеърът не е намерен: първата промяна в страницата се проверява веднага, а при
+    // непрекъснати промени (време, лента) - най-много веднъж на 150 ms, за да пази телевизорът силите си за видеото.
+    var lastScan = 0, later = 0, watcher = new MutationObserver(function () {
+        if (sent) { watcher.disconnect(); return; }
+        if (later) return;
+        var wait = 150 - (Date.now() - lastScan);
+        if (wait <= 0) watched(); else later = setTimeout(function () { later = 0; watched(); }, wait);
+    });
+    function watched() { lastScan = Date.now(); try { scan(); } catch (e) {} if (sent) watcher.disconnect(); }
+    watcher.observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'aria-selected', 'data-state']});
     function tick() { try { scan(); } catch (e) {} if (++attempts < 40 && !sent) setTimeout(tick, 500); }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tick); else tick();
 })();

@@ -29,21 +29,6 @@ import java.util.concurrent.Executors
 class ConfigServer(private val prefs: Prefs) {
 
     companion object {
-        /**
-         * Първо кабел (eth), после Wi-Fi (wlan), после другите. Wi-Fi Direct (p2p, 192.168.49.x) - най-накрая:
-         * телевизорите Sony го държат включен за огледалото на екрана, а телефонът в домашната мрежа не го вижда.
-         */
-        fun orderAddresses(found: List<Pair<String, String>>): List<String> {
-            fun direct(p: Pair<String, String>) = p.first.startsWith("p2p", true) || p.second.startsWith("192.168.49.")
-            fun rank(n: String) = when {
-                n.startsWith("eth", true) -> 0
-                n.startsWith("wlan", true) -> 1
-                else -> 2
-            }
-            val (p2p, home) = found.partition { direct(it) }
-            return (home.sortedBy { rank(it.first) } + p2p).map { it.second }.distinct()
-        }
-
         const val PORT = 62000
     }
 
@@ -126,21 +111,21 @@ class ConfigServer(private val prefs: Prefs) {
     }
 
     fun addresses(): List<String> {
-        val found = ArrayList<Pair<String, String>>()
+        val out = ArrayList<String>()
         try {
             for (ni in Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!ni.isUp || ni.isLoopback) continue
                 for (a in Collections.list(ni.inetAddresses)) {
                     if (a is Inet4Address && !a.isLoopbackAddress && a.isSiteLocalAddress) {
                         val h = a.hostAddress
-                        if (h != null) found.add(ni.name.orEmpty() to h)
+                        if (h != null) out.add(h)
                     }
                 }
             }
         } catch (ex: Exception) {
             AppLog.w("config", "мрежовите адреси", ex)
         }
-        return orderAddresses(found)
+        return out
     }
 
     private fun readLine(input: InputStream): String? {

@@ -93,7 +93,9 @@ class StreamController(
     )
 
     /** headers - за поток от уеб страница: Referer, Origin, бисквитки и т.н., с които трябва да се тегли. */
-    class Playback(val url: String, val title: String, val subs: List<LocalSub>, val headers: Map<String, String> = emptyMap(), val webHost: String = "")
+    /** [mime] - видът на уеб потока, когато адресът не го казва (плейлист без .m3u8); "" = по адреса. */
+    class Playback(val url: String, val title: String, val subs: List<LocalSub>, val headers: Map<String, String> = emptyMap(),
+        val webHost: String = "", val mime: String = "")
 
     /** Субтитрите без изместване (оригиналните файлове) и текущото изместване в милисекунди. */
     private var baseSubs: List<LocalSub> = emptyList()
@@ -110,7 +112,7 @@ class StreamController(
         val pb = playback ?: return emptyList()
         subOffsetMs = offsetMs
         val out = shifted(offsetMs)
-        playback = Playback(pb.url, pb.title, out, pb.headers, pb.webHost)
+        playback = Playback(pb.url, pb.title, out, pb.headers, pb.webHost, pb.mime)
         AppLog.d("stream", "синхрон на субтитрите: ${offsetMs} ms")
         return out
     }
@@ -172,7 +174,7 @@ class StreamController(
             baseSubs = updated.takeLast(6)
         }
         val out = shifted(subOffsetMs)
-        playback = Playback(pb.url, pb.title, out, pb.headers, pb.webHost)
+        playback = Playback(pb.url, pb.title, out, pb.headers, pb.webHost, pb.mime)
         return out
     }
 
@@ -363,7 +365,7 @@ class StreamController(
      * Поток, намерен в уеб страница (m3u8/mpd/mp4): сваля субтитрите и го пуска във вградения плеър
      * със същите заглавки, с които страницата го е поискала. Външни плеъри не могат да ги получат.
      */
-    fun playWeb(url: String, headers: Map<String, String>, req: Req, host: String) {
+    fun playWeb(url: String, headers: Map<String, String>, req: Req, host: String, mime: String = "") {
         close()
         token++
         resumeFrom = 0L
@@ -377,7 +379,7 @@ class StreamController(
                 server.start()
                 val subs = registerSubs(sj, req)
                 val title = if (req.subtitle.isBlank()) req.title else "${req.title} · ${req.subtitle}"
-                val pb = Playback(url, title, subs, headers, host)
+                val pb = Playback(url, title, subs, headers, host, mime)
                 playback = pb
                 ui = ui.copy(stage = Stage.READY, message = "Готово", bufferPct = 100)
                 launchPlayer("builtin", pb)

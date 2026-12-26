@@ -75,10 +75,16 @@ object WebSources {
         val label:String get()=if(player.isBlank())host else "$host · $player"
     }
 
-    /** Готовите адреси; шаблон, който иска {imdb} без да го имаме, се прескача. */
+    /** Шаблоните без изключените от Настройки сайтове (те не се пипат в списъка от профила). */
+    fun activeTemplates(prefs: Prefs, tv: Boolean): List<String> = templates(prefs, tv).filter { WebHealth.isOn(hostOf(it)) }
+
+    /**
+     * Готовите адреси; шаблон, който иска {imdb} без да го имаме, се прескача. Изключените сайтове ги няма;
+     * работещите са първи (и този, на който заглавието е тръгнало последно), мъртвите - последни.
+     */
     fun sources(prefs: Prefs, tv: Boolean, tmdb: Int, imdb: String?, season: Int, episode: Int): List<Source> {
         val out = ArrayList<Source>()
-        for (t in templates(prefs, tv)) {
+        for (t in activeTemplates(prefs, tv)) {
             if (t.contains("{imdb}") && imdb.isNullOrBlank()) continue
             val url = t.replace("{tmdb}", tmdb.toString())
                 .replace("{imdb}", imdb.orEmpty())
@@ -86,7 +92,7 @@ object WebSources {
                 .replace("{episode}", episode.toString())
             if (!WebApiClient.isApi(url)) out.add(Source(hostOf(url), url))
         }
-        return out.distinctBy { it.url }
+        return WebHealth.ordered(out.distinctBy { it.url }, WebHealth.titleKey(tv, tmdb))
     }
 
     fun hostOf(url: String): String =

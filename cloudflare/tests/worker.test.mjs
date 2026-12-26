@@ -38,3 +38,23 @@ test('all inline admin scripts have valid JavaScript syntax',()=>{
  assert.ok(scripts.length>0);
  for(const match of scripts) new vm.Script(match[1]);
 });
+
+test('sync keeps the latest TV website check and rejects malformed entries',async()=>{
+ const db=new Map([['p:124',JSON.stringify({n:'124',pin:'1234',on:true,name:'TV',set:{}})]]);
+ const env={DB:{get:async (k,type)=>{const value=db.get(k)||null;return type==='json' || type?.type==='json' ? (value ? JSON.parse(value) : null) : value},put:async(k,v)=>db.set(k,v),delete:async k=>db.delete(k)}};
+ const request=body=>new Request('https://worker.example/api/sync',{method:'POST',body:JSON.stringify(body),headers:{'Content-Type':'application/json'}});
+ const h={at:1,s:[{h:'vidsrc.me',s:'dead',n:'HTTP 404'},{h:'VidLink.pro',s:'ok',n:''},{h:'bad host',s:'dead'},{h:'x.example',s:'weird'},'junk']};
+ let response=await api.worker.fetch(request({n:'124',p:'1234',v:'fixture',h}),env);
+ assert.equal(response.status,200);
+ let body=await response.json();assert.equal(body.ok,true);
+ const saved=JSON.parse(db.get('p:124'));
+ assert.deepEqual(saved.health.s.map(x=>x.h),['vidsrc.me','vidlink.pro']);
+ assert.equal(saved.health.s[0].s,'dead');assert.equal(saved.health.s[0].n,'HTTP 404');
+ response=await api.worker.fetch(request({n:'124',p:'1234',v:'fixture',have:body.rev}),env);
+ body=await response.json();assert.equal(body.changed,false);
+ assert.equal(JSON.parse(db.get('p:124')).health.s.length,2);
+});
+
+test('admin page shows the website checks from the TVs',()=>{
+ assert.ok(api.PAGE.includes('healthLine(p.health)'));assert.ok(api.PAGE.includes('healthSummary()'));
+});

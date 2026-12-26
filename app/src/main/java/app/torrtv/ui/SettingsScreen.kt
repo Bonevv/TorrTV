@@ -379,9 +379,10 @@ private fun SettingsPane(section: String, modifier: Modifier) {
                         key = { it.first }
                     ) { (m, label) -> Chip(label, webHandoff == m, { webHandoff = m; prefs.webHandoff = m }) }
                 }
+                WebSitesList()
                 Spacer(Modifier.height(6.d))
                 Text2(
-                    if (Remote.enabled) "Списъкът със сайтове идва от профила. Ако някой спре да работи, кажи на този, който ти даде приложението."
+                    if (Remote.enabled) "Списъкът със сайтове идва от профила. Резултатът от проверката отива и там, за да се види кои не работят."
                     else "Списъкът със сайтове се сменя от телефона, на същата страница като ключовете. Ако някой сайт спре да работи, махни го оттам.",
                     11, C.dim, FontWeight.Normal, 3
                 )

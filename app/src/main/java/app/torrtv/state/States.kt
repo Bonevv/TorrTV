@@ -579,7 +579,7 @@ class DetailState(val type: MediaType, val id: Int, private val deferTorrents: B
         if(sourceOnly)return
         webApiJob = scope.launch {
             try {
-                val urls = app.torrtv.web.WebSources.templates(Graph.prefs, type == MediaType.TV)
+                val urls = app.torrtv.web.WebSources.activeTemplates(Graph.prefs, type == MediaType.TV)
                     .filter{!it.contains("{imdb}") || !d.imdbId.isNullOrBlank()}.map {
                     it.replace("{tmdb}", id.toString()).replace("{imdb}",d.imdbId.orEmpty()).replace("{season}", s.toString()).replace("{episode}", e.toString())
                 }

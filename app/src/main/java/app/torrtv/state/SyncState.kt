@@ -70,9 +70,12 @@ class SyncState(private val prefs: Prefs) {
         return r
     }
 
-    /** Пита за нови настройки (ръчно или веднъж в месеца). Изключен профил или сменен ПИН връщат на входа. */
-    suspend fun refresh(): Remote.Result {
-        val r = Remote.sync(prefs.syncNum, prefs.syncPin, prefs.syncRev, BuildConfig.VERSION_NAME)
+    /**
+     * Пита за нови настройки (ръчно, веднъж в месеца или след проверката на уеб сайтовете - тогава с [health]).
+     * Изключен профил или сменен ПИН връщат на входа.
+     */
+    suspend fun refresh(health: JSONObject? = null): Remote.Result {
+        val r = Remote.sync(prefs.syncNum, prefs.syncPin, prefs.syncRev, BuildConfig.VERSION_NAME, health)
         when {
             r.ok -> {
                 if (r.changed) r.set?.let { applySet(it) }

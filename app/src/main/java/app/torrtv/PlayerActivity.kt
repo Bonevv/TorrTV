@@ -28,6 +28,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -55,6 +56,8 @@ import app.torrtv.torrent.ExternalPlayers
 import app.torrtv.torrent.StreamController
 import app.torrtv.torrent.LocalSub
 import app.torrtv.web.PlayerRemote
+import app.torrtv.web.SiteSubs
+import app.torrtv.web.WebHealth
 import app.torrtv.web.WebPlay
 import app.torrtv.web.WebSourceActivity
 import kotlin.concurrent.thread
@@ -262,17 +265,33 @@ class PlayerActivity : AppCompatActivity() {
         view.player = p
 
         pbUrl = pb.url
+        pbMime = pb.mime
         req = Graph.stream.ui.req
         val item = buildItem(pb.url, pb.subs, 0)
         var tsp = p.trackSelectionParameters.buildUpon()
         audioPref()?.let { tsp = tsp.setPreferredAudioLanguage(it) }
         if (pb.subs.isNotEmpty()) {
             tsp = tsp.setPreferredTextLanguage(pb.subs[0].lang).setSelectUndeterminedTextLanguage(true)
+        } else if (pb.headers.isNotEmpty() && Graph.prefs.subAuto) {
+            // Уеб поток без наши субтитри: вградените в самия поток (точни за видеото) - български, иначе английски.
+            tsp = tsp.setPreferredTextLanguages("bg", "en")
         }
         p.trackSelectionParameters = tsp.build()
         p.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
                 refreshWarn()
+                hintSubs()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying || played) return
+                played = true
+                // Уеб поток, който тръгна във вградения плеър: сайтът е добър (за подредбата и знака „вграден плеър ✓“).
+                val pbNow = Graph.stream.playback
+                if (pbNow != null && pbNow.webHost.isNotBlank() && pbNow.headers.isNotEmpty()) {
+                    val m = req?.media
+                    WebHealth.played(pbNow.webHost, m?.let { WebHealth.titleKey(it.type == app.torrtv.data.MediaType.TV, it.id) }, native = true)
+                }
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -294,7 +313,7 @@ class PlayerActivity : AppCompatActivity() {
             val hasSubs = Graph.stream.playback?.subs?.isNotEmpty() == true
             if (!shown && syncBar.hasFocus()) view.requestFocus()
             syncPart.visibility = if (hasSubs) View.VISIBLE else View.GONE
-            subsBtn.visibility = if (req?.allSubs?.isNotEmpty() == true) View.VISIBLE else View.GONE
+            subsBtn.visibility = if (req?.allSubs?.isNotEmpty() == true || embeddedSubs().isNotEmpty()) View.VISIBLE else View.GONE
             nextBtn.visibility = if (req?.next != null) View.VISIBLE else View.GONE
             syncBar.visibility = if (shown) View.VISIBLE else View.GONE
         })
@@ -323,6 +342,10 @@ class PlayerActivity : AppCompatActivity() {
 
     /** Потокът е предаден на външен плеър: той още чете от нашия сървър, затова при излизане не се затваря. */
     private var handedOff = false
+    /** Видеото тръгна поне веднъж (за връщането към сайта при грешка още в началото). */
+    private var played = false
+    private var pbMime = ""
+    private var subsHinted = false
 
     /**
      * Казва каква е вероятната причина и предлага изход: плеъра на сайта (за видео от уеб сайт) или външен плеър.
@@ -336,6 +359,13 @@ class PlayerActivity : AppCompatActivity() {
         val http = httpCode(e)
         AppLog.d("player", "грешка в плеъра: ${e.errorCodeName}" + (if (http != null) " · HTTP $http" else "") +
             (if (host.isNotBlank()) " · $host" else "") + (e.cause?.let { " · ${it.javaClass.simpleName}: ${it.message}" } ?: ""))
+        // Видео от сайт, което изобщо не тръгна тук: направо в плеъра на сайта, без въпроси.
+        if (!played && host.isNotBlank() && siteReopen()) {
+            WebHealth.nativeFailed(host)
+            Toast.makeText(this, "Вграденият плеър не успя - пускам видеото в плеъра на сайта…", Toast.LENGTH_LONG).show()
+            openOnSite()
+            return
+        }
         // Кодове 3xxx-5xxx: файлът или кодекът (най-често звукът); 2xxx: връзката.
         val codec = e.errorCode in 3000..5999
         val ext = ExternalPlayers.installed(this)
@@ -450,7 +480,7 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildItem(url: String, subsList: List<LocalSub>, defaultIdx: Int): MediaItem {
+    private fun buildItem(url: String, subsList: List<LocalSub>, defaultIdx: Int, mime: String = pbMime): MediaItem {
         val subs = subsList.mapIndexed { i, s ->
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url))
                 .setMimeType(
@@ -467,7 +497,9 @@ class PlayerActivity : AppCompatActivity() {
         }
         val b = MediaItem.Builder().setUri(Uri.parse(url)).setSubtitleConfigurations(subs)
         val low = url.lowercase()
-        if (low.contains(".m3u8")) b.setMimeType(MimeTypes.APPLICATION_M3U8)
+        // Видът от уеб страницата (плейлист без .m3u8 в адреса) е по-сигурен от адреса.
+        if (mime.isNotBlank()) b.setMimeType(mime)
+        else if (low.contains(".m3u8")) b.setMimeType(MimeTypes.APPLICATION_M3U8)
         else if (low.contains(".mpd")) b.setMimeType(MimeTypes.APPLICATION_MPD)
         return b.build()
     }
@@ -953,24 +985,88 @@ class PlayerActivity : AppCompatActivity() {
         return sb
     }
 
+    /** Субтитри вътре в самия поток (от плейлиста на сайта): точни за видеото, без сваляне. */
+    private class Embedded(val group: Tracks.Group, val index: Int, val lang: String, val label: String, val selected: Boolean)
+
+    private fun embeddedSubs(): List<Embedded> {
+        val p = player ?: return emptyList()
+        val loaded = Graph.stream.playback?.subs.orEmpty().map { it.label }.toSet()
+        val out = ArrayList<Embedded>()
+        for (g in p.currentTracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (i in 0 until g.length) {
+                val f = g.getTrackFormat(i)
+                if (f.label != null && f.label in loaded) continue
+                if (!g.isTrackSupported(i)) continue
+                out.add(Embedded(g, i, SiteSubs.normLang(f.language), f.label.orEmpty(), g.isTrackSelected(i)))
+            }
+        }
+        return out
+    }
+
+    private fun embeddedLine(e: Embedded): CharSequence {
+        val sb = android.text.SpannableStringBuilder()
+        val from = sb.length
+        sb.append(if (e.lang.isBlank()) "?" else Langs.short(e.lang))
+        sb.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), from, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sb.append("\n").append("Вградени в потока - точни за това видео").append(if (e.label.isNotBlank()) " · ${e.label}" else "")
+        return sb
+    }
+
+    private fun selectEmbedded(e: Embedded) {
+        val p = player ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(e.group.mediaTrackGroup, e.index))
+            .build()
+        Toast.makeText(this, "Субтитри: вградени" + (if (e.lang.isNotBlank()) " (${Langs.label(e.lang)})" else ""), Toast.LENGTH_SHORT).show()
+    }
+
+    /** Веднъж: има точни субтитри (от сайта или в самия поток), а не са включени - подсказка къде са. */
+    private fun hintSubs() {
+        if (subsHinted) return
+        val pb = Graph.stream.playback ?: return
+        if (pb.headers.isEmpty() || pb.subs.isNotEmpty()) return
+        val emb = embeddedSubs()
+        if (emb.any { it.selected }) {
+            subsHinted = true
+            return
+        }
+        val site = req?.allSubs.orEmpty().filter { it.provider == "web_track" }
+        val lang = (emb.map { it.lang } + site.map { it.lang }).firstOrNull { it == "bg" } ?: (emb.map { it.lang } + site.map { it.lang }).firstOrNull { it == "en" }
+        if (lang == null) return
+        subsHinted = true
+        val where = if (site.any { it.lang == lang }) "от сайта" else "в самото видео"
+        Toast.makeText(this, "Има ${if (lang == "bg") "български" else "английски"} субтитри $where - бутон „Субтитри“.", Toast.LENGTH_LONG).show()
+    }
+
     private fun openSubPicker() {
         val r = req
         val all = r?.allSubs.orEmpty()
-        if (r == null || all.isEmpty()) {
+        val emb = embeddedSubs()
+        if (all.isEmpty() && emb.isEmpty()) {
             Toast.makeText(this, "Няма намерени субтитри за този филм.", Toast.LENGTH_LONG).show()
             return
         }
         val loaded = Graph.stream.playback?.subs.orEmpty()
         val cur = selectedSub()?.uid
-        val items: Array<CharSequence> = all.map { subLine(it, r.fitTitle, loaded.any { l -> l.uid == it.uid }) }.toTypedArray()
-        val title = if (r.fitTitle != null) "Субтитри   (✓ вероятно пасват · ~ подобно · ? неясно)" else "Субтитри"
+        val items: Array<CharSequence> = (emb.map { embeddedLine(it) } +
+            all.map { subLine(it, r?.fitTitle, loaded.any { l -> l.uid == it.uid }) }).toTypedArray()
+        val title = if (r?.fitTitle != null) "Субтитри   (✓ вероятно пасват · ~ подобно · ? неясно)" else "Субтитри"
+        val checked = emb.indexOfFirst { it.selected }.takeIf { it >= 0 }
+            ?: all.indexOfFirst { it.uid == cur }.let { if (it >= 0) it + emb.size else -1 }
         AlertDialog.Builder(this)
             .setTitle(title)
-            .setSingleChoiceItems(items, all.indexOfFirst { it.uid == cur }) { d, which ->
+            .setSingleChoiceItems(items, checked) { d, pick ->
                 d.dismiss()
+                if (pick < emb.size) {
+                    selectEmbedded(emb[pick])
+                    return@setSingleChoiceItems
+                }
+                val which = pick - emb.size
                 val sub = all[which]
                 val details = sub.names.joinToString("\n\n").ifBlank { "(без име на издание)" } +
-                    "\n\n${sub.providerName} · ${Langs.label(sub.lang)}\n\n" + SubRank.reason(sub, r.fitTitle) +
+                    "\n\n${sub.providerName} · ${Langs.label(sub.lang)}\n\n" + SubRank.reason(sub, r?.fitTitle) +
                     "\n\nПрегледът не сваля файл. При потвърждение се използва кешът или се сваля само този субтитър."
                 AlertDialog.Builder(this)
                     .setTitle("Издание на субтитрите")
@@ -1023,6 +1119,8 @@ class PlayerActivity : AppCompatActivity() {
         val idx = (if (pickUid != null) subs.indexOfFirst { it.uid == pickUid } else subs.indexOfFirst { it.label == label })
             .let { if (it < 0) 0 else it }
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setPreferredTextLanguage(subs[idx].lang)
             .build()
         p.setMediaItem(buildItem(pbUrl, subs, idx), pos)

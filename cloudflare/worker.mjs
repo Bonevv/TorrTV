@@ -145,14 +145,29 @@ async function checkLogin(env, num, pin, ip) {
   return { p };
 }
 
-// Запомня кога и с коя версия е влизал профилът (най-много веднъж в минутата).
-async function touch(env, p, ver) {
+// Запомня кога и с коя версия е влизал профилът (най-много веднъж в минутата, или веднага с нова проверка на сайтовете).
+async function touch(env, p, ver, force) {
   const now = Date.now();
-  if (now - (p.seen || 0) > 60000 || ver !== (p.ver || "")) {
+  if (force || now - (p.seen || 0) > 60000 || ver !== (p.ver || "")) {
     p.seen = now;
     p.ver = ver;
     await putJ(env, "p:" + p.n, p);
   }
+}
+
+// Проверката на уеб сайтовете от телевизора (на 15 дни): кои отговарят и кои не. Пази се само последната.
+function cleanHealth(h) {
+  if (!h || typeof h !== "object" || !Array.isArray(h.s)) return null;
+  const states = new Set(["ok", "bot", "slow", "dead"]);
+  const sites = [];
+  for (const it of h.s.slice(0, 60)) {
+    if (!it || typeof it !== "object") continue;
+    const host = cleanStr(it.h, 80).toLowerCase();
+    const st = cleanStr(it.s, 8);
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host) || !states.has(st)) continue;
+    sites.push({ h: host, s: st, n: cleanStr(it.n, 60) });
+  }
+  return sites.length ? { at: Date.now(), s: sites } : null;
 }
 
 // ---------- Приложението: /api/sync ----------
@@ -167,7 +182,9 @@ async function sync(req, env, ip) {
   const g = (await getJ(env, "g")) || { set: {} };
   const eff = effective(g, p);
   const rev = await revOf(eff, p.name);
-  await touch(env, p, cleanStr(b.v, 20));
+  const health = cleanHealth(b.h);
+  if (health) p.health = health;
+  await touch(env, p, cleanStr(b.v, 20), !!health);
   if (b.have && b.have === rev) return json({ ok: true, changed: false, name: p.name, rev });
   return json({ ok: true, changed: true, name: p.name, rev, set: eff });
 }
@@ -197,7 +214,7 @@ async function allNums(env) {
 function profileView(g, p) {
   return {
     n: p.n, name: p.name, admin: !!p.admin, on: !!p.on, pin: p.pin,
-    set: p.set || {}, seen: p.seen || 0, ver: p.ver || "", warn: warnings(effective(g, p))
+    set: p.set || {}, seen: p.seen || 0, ver: p.ver || "", warn: warnings(effective(g, p)), health: p.health || null
   };
 }
 
@@ -597,6 +614,32 @@ const PAGE = [
   "  else window.prompt(\"Копирай:\", t);\n",
   "}\n",
   "\n",
+  "// Проверката на уеб сайтовете от телевизора на профила (прави се сама на 15 дни).\n",
+  "function healthLine(hh) {\n",
+  "  if (!hh || !hh.s || !hh.s.length) return null;\n",
+  "  var bad = hh.s.filter(function (x) { return x.s === \"dead\" || x.s === \"slow\"; });\n",
+  "  var txt = \"Уеб сайтове (проверка \" + ago(hh.at) + \"): \" + (bad.length ? \"не отговарят \" + bad.length + \" от \" + hh.s.length + \" – \" +\n",
+  "    bad.map(function (x) { return x.h; }).join(\", \") : \"всички \" + hh.s.length + \" отговарят\");\n",
+  "  return h(\"div\", { class: bad.length ? \"warn\" : \"dim\", style: \"margin-top:6px\" }, txt);\n",
+  "}\n",
+  "\n",
+  "// Кои сайтове не отговарят на колко телевизора (проверките от последните 40 дни).\n",
+  "function healthSummary() {\n",
+  "  var count = {}, total = 0;\n",
+  "  cache.profiles.forEach(function (p) {\n",
+  "    var hh = p.health;\n",
+  "    if (!hh || !hh.s || Date.now() - hh.at > 40 * 86400000) return;\n",
+  "    total++;\n",
+  "    hh.s.forEach(function (x) { if (x.s === \"dead\" || x.s === \"slow\") count[x.h] = (count[x.h] || 0) + 1; });\n",
+  "  });\n",
+  "  if (!total) return null;\n",
+  "  var hosts = Object.keys(count).sort(function (a, b) { return count[b] - count[a] || a.localeCompare(b); });\n",
+  "  return h(\"div\", { class: \"card\" }, h(\"b\", null, \"Уеб сайтове според телевизорите\"),\n",
+  "    h(\"div\", { class: \"dim\", style: \"margin-top:6px\" }, hosts.length ? \"Не отговарят (на колко телевизора от \" + total + \"):\" : \"Всички сайтове отговарят на \" + total + \" телевизора.\"),\n",
+  "    hosts.length ? h(\"div\", { style: \"margin-top:4px\" }, hosts.map(function (x) { return h(\"div\", null, x + \" – \" + count[x]); })) : null,\n",
+  "    h(\"div\", { class: \"hint\" }, \"Телевизорите проверяват сами на 15 дни. Неотговарящите отиват най-долу при тях. Ако някой не отговаря на всички, махни го от „За филми“ / „За сериали“.\"));\n",
+  "}\n",
+  "\n",
   "function profileCard(p) {\n",
   "  var pinSpan = h(\"b\", null, \"••••\");\n",
   "  var shown = false;\n",
@@ -611,6 +654,7 @@ const PAGE = [
   "    h(\"div\", { class: \"row\", style: \"margin-top:6px\" }, h(\"span\", { class: \"dim\" }, \"ПИН\"), pinSpan, eye),\n",
   "    h(\"div\", { class: \"dim\", style: \"margin-top:6px\" }, \"Последно: \" + ago(p.seen) + (p.ver ? \" · версия \" + p.ver : \"\")),\n",
   "    p.warn.length ? h(\"div\", { class: \"warn\" }, \"⚠ \" + p.warn.join(\", \")) : null,\n",
+  "    healthLine(p.health),\n",
   "    h(\"div\", { class: \"bar\", style: \"margin-bottom:0;margin-top:10px\" },\n",
   "      h(\"button\", { onclick: function () { editProfile(p); } }, \"Редактирай\"),\n",
   "      h(\"button\", { onclick: function () { copyText(\"TorrTV\\nНомер: \" + p.n + \"\\nПИН: \" + p.pin); } }, \"Копирай номер и ПИН\"),\n",
@@ -911,6 +955,7 @@ const PAGE = [
   "  } }, \"Запази\");\n",
   "  show([h(\"h1\", null, \"Общи настройки\"), topBar(\"global\"),\n",
   "    h(\"div\", { class: \"hint\" }, \"Важат за всички профили, освен за полетата, които профилът е променил със „своя стойност“.\"),\n",
+  "    healthSummary(),\n",
   "    form.el, msg, h(\"div\", { class: \"bar\" }, save)]);\n",
   "}\n",
   "\n",
