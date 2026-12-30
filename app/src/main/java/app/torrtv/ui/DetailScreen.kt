@@ -546,6 +546,7 @@ private fun WebPane(st: DetailState, web: List<WebSources.Source>, webOn: Boolea
         }
         if(st.webLoading)Row(Modifier.padding(vertical=6.d),verticalAlignment=Alignment.CenterVertically){Spinner(16.d);Spacer(Modifier.width(8.d));Text2("Проверяват се версиите за избраното заглавие…",11,C.dim,FontWeight.Normal,1)}
         if(st.webError!=null)Text2(st.webError.orEmpty(),11,C.amber,FontWeight.Medium,3,Modifier.padding(vertical=4.d))
+        else if(st.bgSilent.isNotEmpty())Text2("Не отговарят: ${st.bgSilent.joinToString(", ")}. „Обнови“ ги пита пак.",11,C.dim,FontWeight.Normal,2,Modifier.padding(vertical=4.d))
         when {
             !webOn -> Text2("Уеб сайтовете са изключени. Включват се от Настройки → Уеб сайтове.", 13, C.dim, FontWeight.Normal, 2)
             shown.isEmpty() -> Text2(if(st.webLoading)"Версиите още се проверяват…" else if(bgOnly)"Няма потвърдена БГ версия за избрания филм или епизод. Можеш да покажеш всички плеъри." else "Няма намерени уеб версии. Опитай „Обнови“.", 13, C.dim, FontWeight.Normal, 3)

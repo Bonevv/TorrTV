@@ -540,6 +540,9 @@ class DetailState(val type: MediaType, val id: Int, private val deferTorrents: B
     val webLoading:Boolean get()=siteWebLoading || apiWebLoading
     var webError by mutableStateOf<String?>(null)
         private set
+    /** БГ сайтовете, които не отговарят (не се чакат няколко минути; „Обнови“ ги пита пак). */
+    var bgSilent by mutableStateOf<List<String>>(emptyList())
+        private set
     var episodeError by mutableStateOf<String?>(null)
         private set
     var episodeLoading by mutableStateOf(false)
@@ -547,7 +550,7 @@ class DetailState(val type: MediaType, val id: Int, private val deferTorrents: B
     private fun clearWeb() {
         webGeneration++
         webJob?.cancel();webApiJob?.cancel()
-        bgWebSources=emptyList();apiWebSources=emptyList()
+        bgWebSources=emptyList();apiWebSources=emptyList();bgSilent=emptyList()
         siteWebLoading=false;apiWebLoading=false;webError=null;webRequested=false
     }
     fun ensureWeb(force:Boolean=false) {
@@ -562,14 +565,19 @@ class DetailState(val type: MediaType, val id: Int, private val deferTorrents: B
         webRequested=true;siteWebLoading=true;apiWebLoading=!sourceOnly
         webJob = scope.launch {
             try { if (Graph.prefs.webEnabled) {
+                var silent:List<String> = emptyList()
                 if(type==MediaType.TV){
-                    val result=Graph.bgWeb.series(d.media,d.imdbId,s,e,force)
+                    val result=Graph.bgWeb.series(d.media,d.imdbId,s,e,force){silent=it}
                     if(ticket==webGeneration){webSeries=result;bgWebSources=result.sources}
                 }else{
-                    val result=Graph.bgWeb.sources(d.media,d.imdbId,s,e,force)
+                    // Each site's players are shown as soon as that site has answered, not when the slowest one has.
+                    val result=Graph.bgWeb.sources(d.media,d.imdbId,s,e,force,
+                        partial={found->kotlinx.coroutines.withContext(Dispatchers.Main.immediate){if(ticket==webGeneration)bgWebSources=found}},
+                        silent={silent=it})
                     if(ticket==webGeneration)bgWebSources=result
                 }
-                if(ticket==webGeneration && bgWebSources.isEmpty() && Graph.bgWeb.status.value.contains("не отговориха"))
+                if(ticket==webGeneration)bgSilent=silent
+                if(ticket==webGeneration && bgWebSources.isEmpty() && silent.isNotEmpty() && silent.size>=Graph.prefs.bgWebProviders.size)
                     webError="Българските сайтове не отговориха. Можеш да повториш проверката или да избереш друг плеър."
             } }
             catch (ex: CancellationException) { throw ex }

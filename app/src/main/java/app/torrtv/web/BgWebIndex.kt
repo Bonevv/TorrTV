@@ -26,7 +26,8 @@ class BgWebIndex(private val directory: File, private val get: suspend (String) 
     private val enabled: () -> Set<String> = { setOf("NINE", "TWO_K", "ZENO", "ALL", "FEN", "ZIP") },
     private val allowNetwork: () -> Boolean = { true },
     private val bgPlayers:suspend(String,String)->List<String> = {page,html->ZenoProvider.players(page,html)},
-    private val sitePlayers:suspend(String,List<String>)->List<String> = {page,urls->SitePlayers.resolve(page,urls)}) {
+    private val sitePlayers:suspend(String,List<String>)->List<String> = {page,urls->SitePlayers.resolve(page,urls)},
+    private val listMs: Long = LIST_MS) {
     data class Record(val entry: MovieCatalog.Entry, val checkedAt: Long)
     val revision = MutableStateFlow(0)
     val status = MutableStateFlow("")
@@ -53,13 +54,28 @@ class BgWebIndex(private val directory: File, private val get: suspend (String) 
         pageEntries[key]=java.util.concurrent.ConcurrentHashMap.newKeySet<String>().also{set->set.addAll(entries.map{it.page})}
         pageCounts[key]=1;cursors(q,type,audioOnly)[route]=next
     }
-    private val fetchGate=Semaphore(3)
+    // Six pages at once: a site that does not answer holds one place, not one of only three, so the others keep going.
+    private val fetchGate=Semaphore(6)
+    /** До кога даден сайт не се чака (вж. [QUIET_MS]). */
+    private val quietUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private suspend fun fetch(url: String): String {
         if (!allowNetwork()) throw CancellationException("Каталозите са спрени по време на гледане")
         return fetchGate.withPermit{get(url)}
     }
     companion object {
         const val TTL = 24 * 60 * 60_000L
+        /** Колко чака една страница от каталога на сайт. */
+        const val LIST_MS = 9_000L
+        /** Едно и също търсене се повтаря най-рано след толкова (бутонът „Обнови“ го пуска веднага). */
+        const val RECHECK_MS = 30 * 60_000L
+        /** Сайт, който не отговори, докато другите отговаряха, не се чака толкова. */
+        const val QUIET_MS = 10 * 60_000L
+        /** Редът, в който сайтовете винаги са се питали и записвали. */
+        private val SITE_ORDER = MovieSources.Provider.values().map { it.name } + "TWO_K"
+        fun siteLabel(name: String): String =
+            if (name == "TWO_K") "Filmi2K" else MovieSources.Provider.values().firstOrNull { it.name == name }?.label ?: name
+        fun labels(names: Collection<String>): List<String> =
+            names.sortedBy { n -> SITE_ORDER.indexOf(n).let { if (it < 0) Int.MAX_VALUE else it } }.map(::siteLabel)
         /** FilmiZT answers its search with 403 ("Search from the site's pages") unless the request comes from the site. */
         /** A Filmi2K season with more than one page of episodes (20 per page): read up to four more pages. */
         suspend fun twoKSeasonPages(e:MovieCatalog.Entry,first:org.jsoup.nodes.Document,get:suspend(String)->String){
@@ -155,39 +171,122 @@ class BgWebIndex(private val directory: File, private val get: suspend (String) 
             activeCatalogue=Catalogue(q,type,audioOnly)
             val attemptKey = catalogueKey(q,type,audioOnly)+providers.sorted().joinToString(",")
             if (providers.isEmpty()) { status.value = "БГ уеб източниците са изключени от настройките на профила."; revision.value++; return@withLock }
-            if (!force && System.currentTimeMillis() - (attempts[attemptKey] ?: 0L) < 30 * 60_000L) return@withLock
+            if (!force && System.currentTimeMillis() - (attempts[attemptKey] ?: 0L) < RECHECK_MS) return@withLock
             status.value = if(audioOnly)"Проверяват се БГ аудио категориите…" else "Проверяват се уеб каталозите…"
-            val gate = Semaphore(3)
-            val updates = coroutineScope {
-                (MovieSources.Provider.values().filter { it.name in providers }.map { p -> async {
-                    gate.withPermit {
-                        if (!allowNetwork()) return@withPermit null
-                        try { withTimeout(9_000) { Pair(p.name, load(p, q, type,audioOnly)) } }
-                        catch (e: CancellationException) { if (e !is TimeoutCancellationException) throw e else null }
-                        catch (_: Exception) { null }
-                    }
-                } } + async {
-                    gate.withPermit {
-                        if (!allowNetwork()) return@withPermit null
-                        try { withTimeout(9_000) { if ("TWO_K" in providers) Pair("TWO_K", loadTwoK(q,type,audioOnly)) else null } }
-                        catch (e: CancellationException) { if (e !is TimeoutCancellationException) throw e else null }
-                        catch (_: Exception) { null }
-                    }
-                }).awaitAll().filterNotNull()
+            // Every site at once (each reads one page at a time); a site that did not answer a moment ago is not waited for.
+            val asked = ask(providers, force, System.currentTimeMillis())
+            val gate = Semaphore(6)
+            val answers = coroutineScope {
+                asked.map { name -> async { gate.withPermit { Pair(name, siteList(name, q, type, audioOnly)) } } }.awaitAll()
             }
+            val updates = answers.mapNotNull { (name, answer) -> answer.entries?.let { Pair(name, it) } }
             val now = System.currentTimeMillis()
+            note(updates.mapTo(HashSet()) { it.first }, answers.filter { it.second.silent }.map { it.first }, now)
             val merged = records.filter { now - it.checkedAt in 0..TTL }.associateBy { it.entry.page }.toMutableMap()
             for ((_, entries) in updates) for (e in entries) putEntry(merged,e,now)
             replaceRecords(merged.values.sortedByDescending { it.checkedAt }.take(3000))
             if (updates.isNotEmpty()) {
-                attempts[attemptKey] = now
-                if (attempts.size > 64) attempts.remove(attempts.keys.first())
+                rememberAttempt(attemptKey, now)
                 persist()
             }
             revision.value++
+            val silent = (providers - updates.mapTo(HashSet()) { it.first }).let { if (it.isEmpty()) "" else " Не отговарят: ${labels(it).joinToString(", ")}." }
             status.value = if (updates.isEmpty()) "Уеб източниците не отговориха. Наличността на БГ аудио е непроверена."
-                else "${if(audioOnly)"БГ аудио" else "Уеб"} ${if(type==MediaType.TV)"сериали" else if(type==MediaType.MOVIE)"филми" else "версии"}: ${count(type,audioOnly)} · отговорили източници: ${updates.size}/${providers.size}. Проверката е частична."
+                else "${if(audioOnly)"БГ аудио" else "Уеб"} ${if(type==MediaType.TV)"сериали" else if(type==MediaType.MOVIE)"филми" else "версии"}: ${count(type,audioOnly)} · отговорили източници: ${updates.size}/${providers.size}.$silent Проверката е частична."
         }
+    }
+
+    /**
+     * Сайтовете за питане, в реда, в който винаги са се питали. Сайт, който не отговори, докато другите отговаряха,
+     * не се чака [QUIET_MS]; „Обнови“ (force) пита всички, а ако мълчат всички, пак се питат всички.
+     */
+    private fun ask(providers: Set<String>, force: Boolean, now: Long): List<String> {
+        val all = providers.sortedBy { name -> SITE_ORDER.indexOf(name).let { if (it < 0) Int.MAX_VALUE else it } }
+        if (force) return all
+        val live = all.filter { (quietUntil[it] ?: 0L) <= now }
+        return live.ifEmpty { all }
+    }
+    /**
+     * Отговорилите се питат пак веднага. Сайт, който изобщо не отговори навреме ([silent]), не се чака [QUIET_MS] - но
+     * само ако друг е отговорил (иначе е връзката) и ако не е спрян от пускането на филм (тогава не е мълчал).
+     * Сайт, който отговори с грешка, не бави, затова се пита пак.
+     */
+    private fun note(answered: Set<String>, silent: Collection<String>, now: Long) {
+        for (p in answered) quietUntil.remove(p)
+        if (answered.isNotEmpty() && allowNetwork()) for (p in silent) if (p !in answered) quietUntil[p] = now + QUIET_MS
+    }
+    private fun rememberAttempt(key: String, now: Long) {
+        attempts[key] = now
+        if (attempts.size > 64) attempts.remove(attempts.keys.first())
+    }
+    /** Една страница от каталога на сайт: [entries] е null при грешка, а [silent] - ако сайтът изобщо не отговори навреме. */
+    private class SiteAnswer(val entries: List<MovieCatalog.Entry>?, val silent: Boolean = false)
+    private suspend fun siteList(name: String, q: String, type: MediaType?, audioOnly: Boolean): SiteAnswer {
+        if (!allowNetwork()) return SiteAnswer(null)
+        return try { SiteAnswer(withTimeout(listMs) { loadSite(name, q, type, audioOnly) }) }
+            catch (e: CancellationException) { if (e !is TimeoutCancellationException) throw e else SiteAnswer(null, silent = true) }
+            catch (_: Exception) { SiteAnswer(null) }
+    }
+    private suspend fun loadSite(name: String, q: String, type: MediaType?, audioOnly: Boolean): List<MovieCatalog.Entry>? =
+        if (name == "TWO_K") loadTwoK(q, type, audioOnly)
+        else MovieSources.Provider.values().firstOrNull { it.name == name }?.let { load(it, q, type, audioOnly) }
+
+    /**
+     * Търсенето за едно заглавие от екрана му: на всеки сайт търсене по името и БГ аудио категорията (тя - веднъж на
+     * 30 минути). Сайтовете вървят едновременно и [answered] се вика веднага щом даден сайт свърши, така че
+     * намереното от него да се провери и покаже, без да се чакат бавните; [skipped] - за сайтовете, които сега не
+     * се питат. Сайт, който не отговори на първото, не се пита второ в същото търсене. Редът със състоянието на
+     * каталозите не се пипа: той е за екраните с каталозите. Връща имената на сайтовете, които не отговарят.
+     */
+    private suspend fun searchTitle(title: String, type: MediaType, force: Boolean, skipped: (String) -> Unit = {}, answered: (String) -> Unit = {}): List<String> = lock.withLock {
+        restoreLocked()
+        val providers = enabled()
+        if (providers.isEmpty() || !allowNetwork()) return@withLock emptyList()
+        val q = title.trim().take(120)
+        val sites = providers.sorted().joinToString(",")
+        val audioKey = catalogueKey("", type, true) + sites
+        val titleKey = catalogueKey(q, type, false) + sites
+        val start = System.currentTimeMillis()
+        val audio = force || start - (attempts[audioKey] ?: 0L) >= RECHECK_MS
+        val named = q.isNotBlank() && (force || start - (attempts[titleKey] ?: 0L) >= RECHECK_MS)
+        if (!audio && !named) return@withLock labels(providers.filter { (quietUntil[it] ?: 0L) > start })
+        val asked = ask(providers, force, start)
+        for (p in providers) if (p !in asked) skipped(p)
+        val audioSites = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val namedSites = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val replied = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val silentSites = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val merge = Mutex()
+        coroutineScope {
+            for (name in asked) launch {
+                // The title first (it finds the film), then the category; a site silent on the first is not asked the second.
+                val byName = if (named) siteList(name, q, type, false) else null
+                val byAudio = if (audio && byName?.silent != true) siteList(name, "", type, true) else null
+                if (byName?.entries != null) namedSites.add(name)
+                if (byAudio?.entries != null) audioSites.add(name)
+                if (byName?.entries != null || byAudio?.entries != null) replied.add(name)
+                else if (byName?.silent == true || byAudio?.silent == true) silentSites.add(name)
+                // Merged in the order the two searches always were: the category's evidence first, then the title's listing.
+                val found = byAudio?.entries.orEmpty() + byName?.entries.orEmpty()
+                if (found.isNotEmpty()) merge.withLock {
+                    val now = System.currentTimeMillis()
+                    val merged = records.filter { now - it.checkedAt in 0..TTL }.associateBy { it.entry.page }.toMutableMap()
+                    for (e in found) putEntry(merged, e, now)
+                    replaceRecords(merged.values.sortedByDescending { it.checkedAt }.take(3000))
+                }
+                answered(name)
+            }
+        }
+        val now = System.currentTimeMillis()
+        note(replied, silentSites, now)
+        // Playback stopped the search midway: the title is searched in full next time.
+        if (allowNetwork()) {
+            if (audioSites.isNotEmpty()) rememberAttempt(audioKey, now)
+            if (namedSites.isNotEmpty()) rememberAttempt(titleKey, now)
+        }
+        if (audioSites.isNotEmpty() || namedSites.isNotEmpty()) persist()
+        revision.value++
+        labels(providers.filter { it !in replied })
     }
     private suspend fun load(p: MovieSources.Provider, q: String, type: MediaType?,audioOnly:Boolean): List<MovieCatalog.Entry> {
         if (p == MovieSources.Provider.NINE) {
@@ -450,30 +549,50 @@ class BgWebIndex(private val directory: File, private val get: suspend (String) 
             status.value="БГ аудио ${if(activeCatalogue.type==MediaType.TV)"сериали" else if(activeCatalogue.type==MediaType.MOVIE)"филми" else "версии"}: ${count(activeCatalogue.type)} · проверката е частична."
     }
     private fun incrementPage(url:String):String = Regex("([?&]page=)(\\d+)").replace(url) { it.groupValues[1]+(it.groupValues[2].toInt()+1) }
-    suspend fun sources(m: Media, imdb: String?, season: Int, episode: Int,force:Boolean=false): List<WebSources.Source> = withContext(Dispatchers.IO) {
-        if(m.type==MediaType.TV)return@withContext series(m,imdb,season,episode,force).sources
+    /**
+     * [partial] получава намереното до момента всеки път, когато още едно заглавие е проверено, така че екранът
+     * показва първите плеъри веднага; [silent] - имената на сайтовете, които не отговарят (вж. [QUIET_MS]).
+     */
+    suspend fun sources(m: Media, imdb: String?, season: Int, episode: Int,force:Boolean=false,
+            partial:(suspend (List<WebSources.Source>)->Unit)?=null,silent:((List<String>)->Unit)?=null): List<WebSources.Source> = withContext(Dispatchers.IO) {
+        if(m.type==MediaType.TV)return@withContext series(m,imdb,season,episode,force,silent).sources
         if(m.web!=null){
             val e=sourceEntry(m,force);val found=movieSources(e);rememberDetails(listOf(e))
             if(found.isEmpty())throw java.io.IOException("Плеърите на ${WebSources.hostOf(e.page)} за това заглавие не работят в момента. Проблемът е в сайта - опитай друг източник.")
             return@withContext found
         }
-        refresh(type = m.type,force=force)
-        refresh(m.originalTitle.ifBlank { m.title },type=m.type,audioOnly=false,force=force)
-        // Every candidate page is read and checked at the same time: one after another made each extra site add seconds.
+        // Every candidate page is read and checked at the same time, each site's as soon as that site has answered:
+        // waiting for all the sites first let one silent site hold back the players of all the others.
         val gate=Semaphore(4)
-        val checks=coroutineScope{ find(m, imdb, onlyBg=false).map { record -> async {
-            gate.withPermit {
-                val e = decodeEntry(encodeEntry(record.entry))
-                try {
-                    val checked=if(e.detailSchema>=MovieSources.DETAIL_SCHEMA && !force)e else readDetail(e)
-                    if(!matches(m,checked,imdb))null else checked to movieSources(checked)
-                } catch (ex: CancellationException) { throw ex } catch (ex: Exception) { AppLog.w("web", "уеб източник ${e.page}", ex); null }
+        val started=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val found=LinkedHashMap<String,Pair<MovieCatalog.Entry,List<WebSources.Source>>>()
+        val shown=Mutex()
+        coroutineScope {
+            fun check(site:String?) {
+                for(record in find(m, imdb, onlyBg=false)) {
+                    if(site!=null && record.entry.provider!=site || !started.add(record.entry.page))continue
+                    launch {
+                        val result=gate.withPermit {
+                            val e = decodeEntry(encodeEntry(record.entry))
+                            try {
+                                val checked=if(e.detailSchema>=MovieSources.DETAIL_SCHEMA && !force)e else readDetail(e)
+                                if(!matches(m,checked,imdb))null else checked to movieSources(checked)
+                            } catch (ex: CancellationException) { throw ex } catch (ex: Exception) { AppLog.w("web", "уеб източник ${e.page}", ex); null }
+                        } ?: return@launch
+                        shown.withLock {
+                            found[record.entry.page]=result
+                            partial?.invoke(found.values.flatMap{it.second}.distinctBy { it.key })
+                        }
+                    }
+                }
             }
-        } }.awaitAll().filterNotNull() }
-        val checkedEntries=checks.map{it.first}
-        val sources=checks.flatMap{it.second}.distinctBy { it.key }
-        rememberDetails(checkedEntries)
-        sources
+            val quiet=searchTitle(m.originalTitle.ifBlank { m.title },m.type,force,skipped={check(it)},answered={check(it)})
+            silent?.invoke(quiet)
+            check(null)
+        }
+        val checks=found.values.toList()
+        rememberDetails(checks.map{it.first})
+        checks.flatMap{it.second}.distinctBy { it.key }
     }
     private suspend fun readDetail(e:MovieCatalog.Entry):MovieCatalog.Entry = try{
         withTimeout(8_000){
@@ -498,7 +617,7 @@ class BgWebIndex(private val directory: File, private val get: suspend (String) 
         if(playable.isEmpty()){AppLog.d("web","$host: нито един от ${listed.size} плеъра не работи за ${e.page}");return emptyList()}
         return playable.map{BgPlayerPresentation.source(host,e.page,it,bg,player=WebSources.hostOf(it))}.distinctBy{it.key}
     }
-    suspend fun series(m:Media,imdb:String?,season:Int,episode:Int,force:Boolean=false):WebSeriesResolver.Result = withContext(Dispatchers.IO) {
+    suspend fun series(m:Media,imdb:String?,season:Int,episode:Int,force:Boolean=false,silent:((List<String>)->Unit)?=null):WebSeriesResolver.Result = withContext(Dispatchers.IO) {
         restore()
         if(force)seriesResolver.invalidate()
         if(m.web!=null){
@@ -508,8 +627,9 @@ class BgWebIndex(private val directory: File, private val get: suspend (String) 
             return@withContext if(result.sources.isEmpty() && (season<0 || episode<=0))result.copy(sources=listOf(
                 BgPlayerPresentation.source(WebSources.hostOf(entry.page),entry.page,entry.embed,MovieSources.hasBgAudio(entry)))) else result
         }
-        refresh(type=MediaType.TV,force=force)
-        refresh(m.originalTitle.ifBlank{m.title},type=MediaType.TV,audioOnly=false,force=force)
+        // Both catalogue reads of every site at once; a site that did not answer a moment ago is not waited for.
+        val quiet=searchTitle(m.originalTitle.ifBlank{m.title},MediaType.TV,force)
+        silent?.invoke(quiet)
         val providers=enabled();val now=System.currentTimeMillis();val snapshot=lookup
         val candidates=(find(m,imdb,onlyBg=false)+listOf(m.title,m.originalTitle).flatMap{snapshot.series[MovieEpisodes.baseTitle(it)].orEmpty()})
             .distinctBy{it.entry.page}.filter{it.entry.provider in providers && now-it.checkedAt in 0..TTL}
