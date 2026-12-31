@@ -18,7 +18,13 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        unitTests.all { it.maxHeapSize = "2g" }
+        unitTests.all {
+            it.maxHeapSize = "2g"
+            // Robolectric downloads Android itself while the tests run, by default from Maven Central. Maven Central
+            // turns busy shared machines such as GitHub's away with "429 Too Many Requests", which failed the whole
+            // build, so it downloads from Google's copy of Maven Central instead.
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+        }
     }
 
     defaultConfig {
