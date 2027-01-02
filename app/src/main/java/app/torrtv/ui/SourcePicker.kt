@@ -70,6 +70,12 @@ fun SourcePicker(
                 .border(1.d, C.line, RoundedCornerShape(20.d)).padding(20.d)
         ) {
             Text2("Откъде да гледаш?", 18, C.text, FontWeight.ExtraBold, 1)
+            // При сериал: за кой епизод е изборът.
+            if (st.type == app.torrtv.data.MediaType.TV && st.episode > 0) {
+                val name = st.episodes.firstOrNull { it.number == st.episode }?.name.orEmpty()
+                Text2((if (st.season == 0) "Специални" else "Сезон ${st.season}") + " · Епизод ${st.episode}" + (if (name.isNotBlank()) " · $name" else ""),
+                    13, C.accent2, FontWeight.SemiBold, 1)
+            }
             Spacer(Modifier.height(10.d))
             Row(horizontalArrangement = Arrangement.spacedBy(10.d), verticalAlignment = Alignment.CenterVertically) {
                 Chip("Торенти (${torrents.size})", tab == 0, { tab = 0 }, onFocus = { tab = 0 }, focusRequester = tabFocus)

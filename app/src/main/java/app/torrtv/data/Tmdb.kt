@@ -172,7 +172,8 @@ class Tmdb(private val prefs: Prefs, diskDir: File? = null) {
         provider: String? = null,
         year: Int? = null,
         time: TimeBudget.Option? = null,
-        airingNow: Boolean = false
+        airingNow: Boolean = false,
+        alsoGenres: List<Int> = emptyList()
     ): Page<Media> {
         val p = LinkedHashMap<String, String>()
         p["page"] = page.toString()
@@ -182,7 +183,7 @@ class Tmdb(private val prefs: Prefs, diskDir: File? = null) {
         if (minRating > 0) p["vote_average.gte"] = minRating.toString()
         // Аниме = анимация (жанр 16) на японски език - същото правило като при определяне на аниме в детайлите.
         // Запетаята в with_genres означава "и двата жанра".
-        val genres = listOfNotNull(if (anime) 16 else null, genre).distinct()
+        val genres = (listOfNotNull(if (anime) 16 else null, genre) + alsoGenres).distinct()
         if (genres.isNotEmpty()) p["with_genres"] = genres.joinToString(",")
         if (anime) p["with_original_language"] = "ja"
         if (withoutGenre != null) p["without_genres"] = withoutGenre.toString()

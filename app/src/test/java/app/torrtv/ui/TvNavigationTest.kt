@@ -1,7 +1,13 @@
 package app.torrtv.ui
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.input.key.Key
@@ -60,5 +66,37 @@ class TvNavigationTest {
         ui.onNodeWithText("Назад").assertExists().performClick()
         ui.onNodeWithContentDescription("Movie 2 · 2020").assertIsFocused()
         ui.runOnIdle{assertEquals(0,state.firstVisibleItemIndex)}
+    }
+
+    /** Като в приложението: Начало е под менюто (банерът е до горния ръб), менюто е отгоре. */
+    private fun homeUnderMenu(withFix: Boolean): FocusRequester {
+        val tabFocus = List(8) { FocusRequester() }
+        val homeFocus = FocusRequester()
+        ui.setContent{TorrTheme{Box(Modifier.fillMaxSize()){
+            Box(Modifier.fillMaxSize().underNav(tabFocus[0])){
+                Column{
+                    Spacer(Modifier.height(120.d))
+                    PrimaryButton("Гледай",{},focusRequester=homeFocus)
+                    PrimaryButton("Любими",{})
+                }
+            }
+            TopNav(selected=0,settingsTab=6,onSelect={},focus=tabFocus,updateReady=false,onExit={},
+                onDown=if(withFix)({runCatching{homeFocus.requestFocus()}.isSuccess})else null)
+        }}}
+        return homeFocus
+    }
+
+    @Test fun downFromTheMenuReachesTheHomeBanner() {
+        homeUnderMenu(withFix=true)
+        ui.onNodeWithText("Филми").performSemanticsAction(SemanticsActions.RequestFocus)
+        ui.onNodeWithText("Филми").performKeyInput{pressKey(Key.DirectionDown)}
+        ui.onNodeWithText("Гледай").assertIsFocused()
+        // Нагоре от банера - в менюто (на „Начало“), и пак надолу - обратно на „Гледай“.
+        ui.onNodeWithText("Гледай").performKeyInput{pressKey(Key.DirectionUp)}
+        ui.onNodeWithText("Начало").assertIsFocused()
+        ui.onNodeWithText("Начало").performKeyInput{pressKey(Key.DirectionRight)}
+        ui.onNodeWithText("Филми").assertIsFocused()
+        ui.onNodeWithText("Филми").performKeyInput{pressKey(Key.DirectionDown)}
+        ui.onNodeWithText("Гледай").assertIsFocused()
     }
 }

@@ -7,7 +7,7 @@ import app.torrtv.web.catalog.MovieSources
 import kotlinx.coroutines.withTimeout
 
 /** Source availability drives this list; TMDB enriches cards when an exact match is available. */
-internal fun bgCatalogue(type:MediaType?,genre:Int?,year:Int?,anime:Boolean,provider:String?,sort:Int,query:String="",audioOnly:Boolean=true,source:String?=null,time:TimeBudget.Option?=null):Paged<Media> {
+internal fun bgCatalogue(type:MediaType?,genres:List<Int>,year:Int?,anime:Boolean,provider:String?,sort:Int,query:String="",audioOnly:Boolean=true,source:String?=null,time:TimeBudget.Option?=null):Paged<Media> {
     val index=Graph.bgWeb
     val catalogs:List<MediaType?> = if(type!=null || query.isNotBlank())listOf(type) else listOf(MediaType.MOVIE,MediaType.TV)
     val q=BgWebIndex.normalize(query)
@@ -40,9 +40,10 @@ internal fun bgCatalogue(type:MediaType?,genre:Int?,year:Int?,anime:Boolean,prov
             else if(m!=null && time!=null && (m.web!=null || !Graph.tmdb.lengthOf(m).let{(min,mini)->TimeBudget.fits(time,min,mini)}))null
             else m
         }},
-        accept={m->(type==null || m.type==type) && (genre==null || genre in m.genreIds) &&
+        accept={m->(type==null || m.type==type) && genres.all{it in m.genreIds} &&
             (year==null || m.year==year.toString()) && (!anime || m.originalLanguage=="ja" && 16 in m.genreIds)},
-        onChecked={index.saveAudioCards(it)},batchSize=8,
+        // 12 наведнъж, по 4 едновременно: картите идват по-бързо и по повече (екранът се пълни без „Зареди още“).
+        onChecked={index.saveAudioCards(it)},batchSize=12,parallel=4,
         order=when(sort){
             1->compareByDescending<Media>{it.releaseDate.ifBlank{it.year}}.thenByDescending{it.popularity}
             2->compareByDescending<Media>{it.rating}.thenByDescending{it.votes}

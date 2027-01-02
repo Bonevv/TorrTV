@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Иконата в новия дизайн: тъмен фон с лек червен ореол и червен триъгълник „пусни“ със заоблени ъгли. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
@@ -13,21 +14,34 @@
                 android:startX="0"
                 android:startY="0"
                 android:type="linear">
-                <item android:color="#FF1B1340" android:offset="0.0" />
-                <item android:color="#FF0A0D14" android:offset="1.0" />
+                <item android:color="#FF1C1E27" android:offset="0.0" />
+                <item android:color="#FF08090D" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
-    <path android:pathData="M40,30 L40,78 L80,54 Z">
+    <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="80"
-                android:endY="78"
-                android:startX="40"
-                android:startY="30"
+                android:centerX="58"
+                android:centerY="54"
+                android:gradientRadius="46"
+                android:type="radial">
+                <item android:color="#4DE50914" android:offset="0.0" />
+                <item android:color="#00E50914" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M45.80,33.69 L77.20,51.31 Q82.00,54.00 77.20,56.69 L45.80,74.31 Q41.00,77.00 41.00,71.50 L41.00,36.50 Q41.00,31.00 45.80,33.69 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="70"
+                android:endY="77"
+                android:startX="41"
+                android:startY="31"
                 android:type="linear">
-                <item android:color="#FF7C6BFF" android:offset="0.0" />
-                <item android:color="#FF22D3EE" android:offset="1.0" />
+                <item android:color="#FFFF5A61" android:offset="0.0" />
+                <item android:color="#FFE50914" android:offset="0.55" />
+                <item android:color="#FFB3060F" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

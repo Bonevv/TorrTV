@@ -188,6 +188,7 @@ class PlayerActivity : AppCompatActivity() {
             updateNext()
             updateSkip()
             checkAutoSync()
+            checkLateSubs()
             handler.postDelayed(this, 1000)
         }
     }
@@ -357,7 +358,7 @@ class PlayerActivity : AppCompatActivity() {
             val hasSubs = Graph.stream.playback?.subs?.isNotEmpty() == true
             if (!shown && syncBar.hasFocus()) view.requestFocus()
             syncPart.visibility = if (hasSubs) View.VISIBLE else View.GONE
-            subsBtn.visibility = if (req?.allSubs?.isNotEmpty() == true || embeddedSubs().isNotEmpty()) View.VISIBLE else View.GONE
+            subsBtn.visibility = if (allSubs().isNotEmpty() || embeddedSubs().isNotEmpty()) View.VISIBLE else View.GONE
             nextBtn.visibility = if (req?.next != null) View.VISIBLE else View.GONE
             syncBar.visibility = if (shown) View.VISIBLE else View.GONE
         })
@@ -1198,14 +1199,59 @@ class PlayerActivity : AppCompatActivity() {
         Toast.makeText(this, "Има ${if (lang == "bg") "български" else "английски"} субтитри $where - бутон „Субтитри“.", Toast.LENGTH_LONG).show()
     }
 
-    private fun openSubPicker() {
-        val r = req
-        val all = r?.allSubs.orEmpty()
-        val emb = embeddedSubs()
-        if (all.isEmpty() && emb.isEmpty()) {
-            Toast.makeText(this, "Няма намерени субтитри за този филм.", Toast.LENGTH_LONG).show()
+    /**
+     * Всички субтитри за бутона „Субтитри“: от сайта, намерените до пускането и тези, намерени после
+     * (търсенето продължава и докато се гледа - важно при „Продължи гледане“, когато се пуска веднага).
+     */
+    private fun allSubs(): List<SubtitleResult> {
+        val r = req ?: return emptyList()
+        val live = r.feed?.results.orEmpty()
+        if (live.isEmpty()) return r.allSubs
+        return (r.allSubs.filter { it.provider == "web_track" } + live + r.allSubs).distinctBy { it.uid }.take(40)
+    }
+
+    private var lateDone = false
+    private var lateFirstAt = 0L
+    private var lateCheckAt = 0L
+
+    /**
+     * При пускане още нямаше субтитри (например „Продължи“ веднага): щом търсенето ги намери, най-добрият се зарежда
+     * сам - както при обикновено пускане. Изборът не се запомня; помни се само наместването на всеки субтитър.
+     */
+    private fun checkLateSubs() {
+        val r = req ?: return
+        if (!r.subsLater || lateDone || isFinishing) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lateCheckAt < 2000) return
+        lateCheckAt = now
+        val p = player ?: return
+        if (Graph.stream.playback?.subs?.isNotEmpty() == true || embeddedSubs().any { it.selected }) { lateDone = true; return }
+        val feed = r.feed ?: run { lateDone = true; return }
+        val list = feed.results
+        if (list.isEmpty()) {
+            if (!feed.searching) lateDone = true
             return
         }
+        if (view.isControllerFullyVisible) subsBtn.visibility = View.VISIBLE
+        if (lateFirstAt == 0L) lateFirstAt = now
+        // Изчаква се търсенето да свърши (най-много 8 секунди след първия резултат), за да се вземе най-добрият.
+        if (feed.searching && now - lateFirstAt < 8000) return
+        if (p.playbackState == Player.STATE_IDLE) return
+        lateDone = true
+        chooseSub(list.first(), manual = false)
+    }
+
+    private fun openSubPicker() {
+        val r = req
+        val all = allSubs()
+        val emb = embeddedSubs()
+        if (all.isEmpty() && emb.isEmpty()) {
+            val still = r?.feed?.searching == true
+            Toast.makeText(this, if (still) "Субтитрите още се търсят - опитай след малко." else "Няма намерени субтитри за този филм.", Toast.LENGTH_LONG).show()
+            return
+        }
+        // Избира се на ръка: самото зареждане на най-добрия вече не се прави.
+        lateDone = true
         val loaded = Graph.stream.playback?.subs.orEmpty()
         val cur = selectedSub()?.uid
         val items: Array<CharSequence> = (emb.map { embeddedLine(it) } +
@@ -1237,8 +1283,11 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Сваля избрания субтитър, прилага запомнения му синхрон и презарежда видеото от същото място. */
-    private fun chooseSub(r: SubtitleResult) {
+    /**
+     * Сваля избрания субтитър, прилага запомнения му синхрон и презарежда видеото от същото място.
+     * [manual] - избран на ръка (тогава подобен се предлага първи и за следващите епизоди).
+     */
+    private fun chooseSub(r: SubtitleResult, manual: Boolean = true) {
         Toast.makeText(this, "Сваляне на субтитрите…", Toast.LENGTH_SHORT).show()
         thread(isDaemon = true) {
             val added = try {
@@ -1250,7 +1299,7 @@ class PlayerActivity : AppCompatActivity() {
                 runOnUiThread { Toast.makeText(this, "Субтитрите не се свалиха" + Graph.stream.lastSubError.let { if (it.isBlank()) "" else " ($it)" } + ". Пробвай друг.", Toast.LENGTH_LONG).show() }
                 return@thread
             }
-            Graph.stream.rememberSubChoice(r)
+            if (manual) Graph.stream.rememberSubChoice(r)
             val off = Graph.stream.recallOffset(r.uid)
             val list = if (off != Graph.stream.subOffsetMs) Graph.stream.shiftSubs(off) else added
             runOnUiThread {

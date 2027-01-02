@@ -17,14 +17,16 @@ class BgAudioPager(
     private val accept:(Media)->Boolean = {true},
     private val onChecked:suspend(List<MovieCatalog.Entry>)->Unit = {},
     private val order:Comparator<Media>? = null,
-    private val batchSize:Int=12
+    private val batchSize:Int=12,
+    /** Колко заглавия се проверяват едновременно. */
+    parallel:Int=2
 ) {
     private var initialized=false
     private val checked=HashSet<String>()
     private val resolved=LinkedHashMap<String,Media>()
     private val failures=HashMap<String,Int>()
     private val pendingSave=LinkedHashMap<String,MovieCatalog.Entry>()
-    private val gate=Semaphore(2)
+    private val gate=Semaphore(parallel.coerceAtLeast(1))
 
     suspend fun next(page:Int):Page<Media> = withContext(Dispatchers.IO) {
         if(!initialized){initial();initialized=true}

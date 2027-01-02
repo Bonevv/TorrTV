@@ -39,6 +39,9 @@ android {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
 
+        // Само български и английски текстове от библиотеките (останалите езици само правят файла по-голям).
+        resourceConfigurations += listOf("bg", "en")
+
         // Откъде приложението проверява за нови версии (GitHub Releases).
         buildConfigField("String", "UPDATE_REPO", "\"Bonevv/TorrTV\"")
     }
@@ -90,6 +93,9 @@ android {
     }
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/DEPENDENCIES", "/META-INF/INDEX.LIST")
+        // Торент двигателят (за двата вида процесори) се пази компресиран: APK-то е наполовина (по-бързо сваляне
+        // и обновяване), а при инсталиране Android разархивира само този за устройството. Работата не се променя.
+        jniLibs.useLegacyPackaging = true
     }
 }
 

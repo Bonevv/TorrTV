@@ -99,11 +99,20 @@ fun DetailScreen(
     var showStatus by remember(st){mutableStateOf(false)}
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val leftScroll = remember(st) { ScrollState(0) }
+    // „Избери версия“ праща фокуса тук: на избрания раздел в карето „Откъде да гледаш?“.
+    val cardFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(st) { if (st.detail == null) st.start() }
-    // Фокусът отива на „Гледай“ - при отваряне и когато се върнем тук (освен ако се връщаме от подобно заглавие:
-    // тогава е на плаката, от който сме го отворили).
-    LaunchedEffect(st, d != null) { if (d != null && st.recommendationFocusKey == null) playFocus.tryRequest() }
+    // Фокусът отива на главния бутон („Продължи“ или „Избери версия“) - при отваряне и когато се върнем тук (освен
+    // ако се връщаме от подобно заглавие: тогава е на плаката, от който сме го отворили).
+    LaunchedEffect(st, d != null) {
+        if (d == null || st.recommendationFocusKey != null) return@LaunchedEffect
+        // От Любими („Избери версия“): при филм фокусът е направо в карето „Откъде да гледаш?“.
+        if (st.chooseOnOpen && st.type == MediaType.MOVIE) { st.chooseOnOpen = false; if (cardFocus.tryRequest()) return@LaunchedEffect }
+        st.chooseOnOpen = false
+        playFocus.tryRequest()
+    }
     // При „Продължи“ търсенето на торенти е отложено: пуска се, щом диалогът за пускане не е отворен.
     LaunchedEffect(d != null, sheetOpen,st.episodeLoading) { if (d != null && !sheetOpen) st.ensureTorrents() }
     LaunchedEffect(st,st.selectedPane,st.season,st.episode,st.episodeLoading){
@@ -174,13 +183,6 @@ fun DetailScreen(
         val pr = Library.progressOf(d.media.key)?.takeIf {
             !it.nextUp && (d.media.type == MediaType.MOVIE || (it.season == st.season && it.episode == st.episode))
         }
-        // „Гледай“ от Любими: щом търсенето свърши, се пуска най-подходящият торент (ако няма - остава страницата).
-        LaunchedEffect(st.searching, best?.hash, sheetOpen) {
-            if (st.autoPlay && !st.searching && !sheetOpen && st.torrents.isNotEmpty()) {
-                st.autoPlay = false
-                best?.let { onPlay(it, 0L) }
-            }
-        }
         if(pickSource)SourcePicker(st,null,
             onTorrent={onPlay(it,0L)},
             onWeb={i->app.torrtv.web.WebPlay.open(ctx,st.webSources(),i,st.webRequest())},
@@ -215,8 +217,14 @@ fun DetailScreen(
             ) {
                 if (onBack != null) BackLink(onBack) else Spacer(Modifier.height(26.d))
                 Spacer(Modifier.height(10.d))
-                DetailHeader(st, d, best, pr, playFocus, onPlay, { pickSource = true }) {
-                    st.selectedPane = if (Graph.bgWeb.has(d.media)) TAB_BG else TAB_WEB
+                DetailHeader(st, d, best, pr, playFocus, onPlay) {
+                    if (isTv) pickSource = true
+                    else {
+                        // Няма торенти: направо сайтовете (БГ, ако има българска версия).
+                        if (!st.searching && st.torrents.isEmpty()) st.selectedPane = if (Graph.bgWeb.has(d.media)) TAB_BG else TAB_WEB
+                        else if (st.selectedPane == TAB_EPS) st.selectedPane = TAB_TOR
+                        scope.launch { cardFocus.tryRequest() }
+                    }
                 }
                 if (isTv && d.seasons.isNotEmpty()) SeasonList(st, d)
                 if (!st.sourceOnly) SimilarRow(st, onOpen)
@@ -248,13 +256,13 @@ fun DetailScreen(
                 }
                 Spacer(Modifier.height(8.d))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.d)) {
-                    tabs.forEach { (id, label, count) -> CardTab(label, count, tab == id) { st.selectedPane = id } }
+                    tabs.forEach { (id, label, count) -> CardTab(label, count, tab == id, if (tab == id) cardFocus else null) { st.selectedPane = id } }
                 }
                 Box(Modifier.fillMaxWidth().height(1.d).background(C.line))
                 Spacer(Modifier.height(8.d))
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (tab) {
-                        TAB_EPS -> EpisodesList(st, d, playFocus)
+                        TAB_EPS -> EpisodesList(st, d) { pickSource = true }
                         TAB_WEB -> WebList(st, webList, web, webOn, bg = false)
                         TAB_BG -> WebList(st, bgList, web, webOn, bg = true)
                         else -> TorrentsList(
@@ -296,7 +304,7 @@ private fun Tag(text: String, color: Color = C.text, line: Color = Color(0x59FFF
 @Composable
 private fun DetailHeader(
     st: DetailState, d: Detail, best: TorrentResult?, pr: Library.Progress?, playFocus: FocusRequester,
-    onPlay: (TorrentResult, Long) -> Unit, onPick: () -> Unit, onNoTorrents: () -> Unit
+    onPlay: (TorrentResult, Long) -> Unit, onChoose: () -> Unit
 ) {
     val isTv = d.media.type == MediaType.TV
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -373,25 +381,13 @@ private fun DetailHeader(
                 if (pr.web != null) resumeScope.launch { WebResume.open(ctx, st, pr) } else onPlay(pr.torrent(), pr.posMs)
             }, focusRequester = playFocus)
         }
+        // Главният бутон: изборът откъде да се гледа (торент, уеб плеър или БГ сайт) - вдясно, а при сериал - за епизода.
         PrimaryButton(
-            when {
-                best != null && pr != null -> "От началото"
-                best != null -> "▶  Гледай" + epLabel
-                st.episodeLoading -> "Зареждане…"
-                st.searching -> "Търсене…"
-                st.torrents.isNotEmpty()->"Избери версия"
-                else -> "▶  Гледай онлайн"
-            },
-            {
-                st.webResume = null
-                if (best != null) onPlay(best, 0L)
-                else if(st.searching || st.torrents.isNotEmpty())onPick()
-                else if(!st.episodeLoading)onNoTorrents()
-            },
+            "☰  Избери версия" + epLabel,
+            { st.webResume = null; onChoose() },
             primary = pr == null,
             focusRequester = if (pr == null) playFocus else null
         )
-        PrimaryButton("☰  Избери източник", onPick, primary = false)
         val fav = Library.isFavorite(d.media.key)
         IconButton(if (fav) "♥" else "♡", fav, C.accent2, { iconHint = if (it) (if (fav) "Махни от любими" else "Добави в любими") else null }) {
             Library.toggleFavorite(d.media)
@@ -416,7 +412,7 @@ private fun DetailHeader(
             left?.let { "остават $it мин" } ?: "",
             pr.web?.host ?: ""
         ).filter { it.isNotBlank() }.joinToString(" · ")
-        best != null -> "Ще се пусне: " + listOf(
+        best != null -> "Препоръчан: " + listOf(
             best.quality, formatSize(best.size), if (best.seeders >= 0) "${best.seeders} сийдъра" else "", best.source
         ).filter { it.isNotBlank() }.joinToString(" · ")
         else -> ""
@@ -526,8 +522,8 @@ private fun SimilarRow(st: DetailState, onOpen: (Media) -> Unit) {
 
 /** Раздел в карето: избраният е бял с червена черта отдолу; минаването с фокуса го избира. */
 @Composable
-private fun CardTab(label: String, count: String, selected: Boolean, onSelect: () -> Unit) {
-    Focusable(onSelect, Modifier, RoundedCornerShape(8.d), 1.03f, ring = false, onFocus = onSelect) { f ->
+private fun CardTab(label: String, count: String, selected: Boolean, focusRequester: FocusRequester? = null, onSelect: () -> Unit) {
+    Focusable(onSelect, Modifier, RoundedCornerShape(8.d), 1.03f, ring = false, onFocus = onSelect, focusRequester = focusRequester) { f ->
         Column(Modifier.width(IntrinsicSize.Max).background(if (f) C.text else Color.Transparent).padding(start = 7.d, end = 7.d, top = 6.d)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val c = if (f) C.bg else if (selected) C.text else C.dim
@@ -540,10 +536,9 @@ private fun CardTab(label: String, count: String, selected: Boolean, onSelect: (
     }
 }
 
-/** Епизодите на избрания сезон един под друг. OK избира епизода и връща фокуса на „Гледай“. */
+/** Епизодите на избрания сезон един под друг. OK на епизод отваря „Откъде да гледаш?“ за него. */
 @Composable
-private fun EpisodesList(st: DetailState, d: Detail, playFocus: FocusRequester) {
-    val scope = rememberCoroutineScope()
+private fun EpisodesList(st: DetailState, d: Detail, onPick: () -> Unit) {
     val list = remember(st, st.season) { LazyListState() }
     // При отваряне се вижда избраният епизод (например този от „Продължи гледане“).
     LaunchedEffect(st, st.season, st.episodes.size) {
@@ -565,7 +560,8 @@ private fun EpisodesList(st: DetailState, d: Detail, playFocus: FocusRequester) 
             items(st.episodes, key = { it.number }) { e ->
                 val sel = e.number == st.episode
                 val seen = Library.isWatched(d.media, st.season, e.number)
-                Focusable({ st.selectEpisode(e.number); scope.launch { playFocus.tryRequest() } }, Modifier.fillMaxWidth(), RoundedCornerShape(10.d), 1.012f) { f ->
+                // OK на епизод: веднага „Откъде да гледаш?“ за него (торент, уеб сайт или БГ сайт).
+                Focusable({ st.selectEpisode(e.number); onPick() }, Modifier.fillMaxWidth(), RoundedCornerShape(10.d), 1.012f) { f ->
                     Row(
                         Modifier.fillMaxWidth().background(if (f) C.cardHi else if (sel) Color(0x1FFFFFFF) else Color.Transparent).padding(6.d),
                         horizontalArrangement = Arrangement.spacedBy(12.d)

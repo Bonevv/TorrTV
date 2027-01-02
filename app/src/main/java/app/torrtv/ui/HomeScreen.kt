@@ -23,6 +23,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
+import kotlinx.coroutines.async
+import coil.request.SuccessResult
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,38 +57,53 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+/** Картината на заглавието от банера (кадър, ако има, иначе плакат). */
+private fun heroImage(m: Media?): String? = m?.let { Look.img(it.backdropPath ?: it.posterPath, "w780") }
+
 /**
- * Големият банер горе: картината вдясно, заглавието с главни тесни букви, кратка информация, описание и
- * бутоните „Гледай“ и „Любими“. Показва заглавието, на което е фокусът отдолу (сменя се със закъснение).
+ * Фонът на Начало: картината на избраното заглавие е на целия екран, отдясно, и преминава в черно наляво и надолу -
+ * надписите и редовете с плакати са върху нея. Новата картина е вече изтеглена (виж [HeroFollow]) и плавно се появява
+ * върху старата - без празно място и без мигане. Преначертава се само този фон, не и редовете.
  */
 @Composable
-fun HeroBanner(
-    m: Media?, kicker: String, isPick: Boolean, modifier: Modifier = Modifier,
-    onWatch: ((Media) -> Unit)? = null, watchFocus: FocusRequester? = null
+private fun HomeBackdrop(backdrop: State<String?>) {
+    val url = backdrop.value
+    Box(Modifier.fillMaxSize()) {
+        Crossfade(
+            targetState = url, animationSpec = tween(if (Look.lite) 0 else 450), label = "backdrop",
+            modifier = Modifier.align(Alignment.TopEnd).fillMaxWidth(0.8f).fillMaxHeight(0.86f)
+        ) { u -> if (u != null) BackdropImage(u) }
+        // Отляво и отдолу картината преминава в черно - текстът и редовете се четат и върху светъл кадър.
+        Box(Modifier.fillMaxSize().background(
+            Brush.horizontalGradient(0f to C.bg, 0.22f to Color(0xF008090D), 0.5f to Color(0x8008090D), 0.78f to Color(0x1408090D))
+        ))
+        Box(Modifier.fillMaxSize().background(
+            Brush.verticalGradient(0f to Color(0x6608090D), 0.16f to Color(0x0008090D), 0.5f to Color(0x4008090D), 0.74f to Color(0xE608090D), 1f to C.bg)
+        ))
+    }
+}
+
+@Composable
+private fun BackdropImage(url: String) {
+    val ctx = LocalContext.current
+    // Без преливане от Coil: смяната я прави Crossfade, а картината идва от паметта.
+    val req = remember(url) { ImageRequest.Builder(ctx).data(url).allowRgb565(true).crossfade(false).build() }
+    AsyncImage(model = req, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+}
+
+/**
+ * Надписите на банера горе вляво: вид, заглавие с главни тесни букви, кратка информация, описание и бутоните
+ * „Гледай“ и „Любими“. Показва заглавието, на което е фокусът отдолу.
+ */
+@Composable
+private fun HeroInfo(
+    home: HomeState, shown: State<Media?>, modifier: Modifier,
+    onWatch: (Media) -> Unit, watchFocus: FocusRequester
 ) {
+    val cur = shown.value
     Box(modifier.fillMaxWidth()) {
-        Crossfade(targetState = m, animationSpec = tween(if (Look.lite) 0 else 350), label = "hero") { cur ->
-            Box(Modifier.fillMaxSize()) {
-                if (cur != null) {
-                    Img(
-                        Look.img(cur.backdropPath ?: cur.posterPath, "w780"),
-                        Modifier.align(Alignment.TopEnd).fillMaxWidth(0.72f).fillMaxHeight()
-                    )
-                }
-                // Отляво и отдолу картината преминава в черно - текстът се чете и върху светъл кадър.
-                Box(
-                    Modifier.fillMaxSize().background(
-                        Brush.horizontalGradient(0f to C.bg, 0.3f to Color(0xDB08090D), 0.62f to Color(0x0008090D))
-                    )
-                )
-                Box(
-                    Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(0.55f to Color(0x0008090D), 1f to C.bg)
-                    )
-                )
-            }
-        }
-        val cur = m ?: return@Box
+        if (cur == null) return@Box
+        val (kicker, isPick) = kickerOf(home, cur)
         Column(
             Modifier.align(Alignment.TopStart).padding(start = 36.d, top = NavHeight + 6.d).fillMaxWidth(0.5f),
             verticalArrangement = Arrangement.spacedBy(7.d)
@@ -102,15 +128,44 @@ fun HeroBanner(
                 }
             }
             Tags(heroTags(cur))
-            Text2(cur.overview.ifBlank { "Няма описание." }, 12, Color(0xFFB7BCC7), FontWeight.Normal, 2)
-            if (onWatch != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(9.d), modifier = Modifier.padding(top = 3.d)) {
-                    PrimaryButton("▶  Гледай", { onWatch(cur) }, focusRequester = watchFocus)
-                    val fav = app.torrtv.state.Library.isFavorite(cur.key)
-                    PrimaryButton(if (fav) "♥  В любими" else "+  Любими", { app.torrtv.state.Library.toggleFavorite(cur) }, primary = false)
-                }
+            Text2(cur.overview.ifBlank { "Няма описание." }, 12, Color(0xFFC3C7D0), FontWeight.Normal, 2)
+            Row(horizontalArrangement = Arrangement.spacedBy(9.d), modifier = Modifier.padding(top = 3.d)) {
+                PrimaryButton("▶  Гледай", { onWatch(cur) }, focusRequester = watchFocus)
+                val fav = app.torrtv.state.Library.isFavorite(cur.key)
+                PrimaryButton(if (fav) "♥  В любими" else "+  Любими", { app.torrtv.state.Library.toggleFavorite(cur) }, primary = false)
             }
         }
+    }
+}
+
+/**
+ * Следи на кое заглавие е фокусът и го подава на банера, щом фокусът се задържи. Картината се сменя чак когато е
+ * изтеглена (дотогава стои старата), а надписите - заедно с нея или най-късно след 0,7 с. При бързо прескачане
+ * по плакатите нищо не се тегли.
+ */
+@Composable
+private fun HeroFollow(home: HomeState, shown: MutableState<Media?>, backdrop: MutableState<String?>) {
+    val target = home.heroTarget
+    val ctx = LocalContext.current
+    LaunchedEffect(target) {
+        if (target == null) return@LaunchedEffect
+        val url = heroImage(target)
+        if (shown.value == null) {
+            shown.value = target
+            backdrop.value = url
+            return@LaunchedEffect
+        }
+        delay(180)
+        if (url == null) {
+            shown.value = target
+            backdrop.value = null
+            return@LaunchedEffect
+        }
+        val load = async { ctx.imageLoader.execute(ImageRequest.Builder(ctx).data(url).allowRgb565(true).build()) }
+        val early = withTimeoutOrNull(700) { load.await() }
+        shown.value = target
+        val result = early ?: load.await()
+        backdrop.value = if (result is SuccessResult) url else null
     }
 }
 
@@ -155,27 +210,29 @@ private fun kickerOf(home: HomeState, m: Media?): Pair<String, Boolean> {
 }
 
 @Composable
-fun HomeScreen(home: HomeState, onOpen: (Media) -> Unit, onResume: (app.torrtv.state.Library.Progress) -> Unit) {
-    // Хероят се сменя със закъснение, за да не мига при бързо прескачане по плакатите.
-    var shown by remember { mutableStateOf(home.heroTarget) }
-    LaunchedEffect(home.heroTarget) {
-        if (shown == null) shown = home.heroTarget else {
-            delay(220)
-            shown = home.heroTarget
-        }
-    }
+fun HomeScreen(
+    home: HomeState, onOpen: (Media) -> Unit, onResume: (app.torrtv.state.Library.Progress) -> Unit,
+    entry: FocusRequester? = null
+) {
+    // Кое заглавие показва банерът. Четат го само банерът и фонът - редовете с плакати не се преначертават при смяна.
+    val shown = remember { mutableStateOf(home.heroTarget) }
+    val backdrop = remember { mutableStateOf(heroImage(home.heroTarget)) }
+    HeroFollow(home, shown, backdrop)
     // Докато се гледа един ред, тези под него се зареждат отнапред (виж HomeState.warm).
     LaunchedEffect(Unit) {
         snapshotFlow {
             home.listState.layoutInfo.visibleItemsInfo.maxOfOrNull { v -> home.rows.indexOfFirst { it.id == v.key } } ?: -1
         }.collect { home.warm(it) }
     }
-    val watchFocus = remember { FocusRequester() }
+    // „Гледай“ в банера; същият се ползва и от менюто горе (надолу от менюто идва тук).
+    val watchFocus = entry ?: remember { FocusRequester() }
     // Първото влизане: фокусът е на „Гледай“ в банера (при връщане от заглавие - на плаката, от който е отворено).
-    LaunchedEffect(shown != null) { if (shown != null && home.focusKey == null && !home.heroFocused) { home.heroFocused = true; watchFocus.tryRequest() } }
+    val hasHero by remember { derivedStateOf { shown.value != null } }
+    LaunchedEffect(hasHero) { if (hasHero && home.focusKey == null && !home.heroFocused) { home.heroFocused = true; watchFocus.tryRequest() } }
+    Box(Modifier.fillMaxSize()) {
+    HomeBackdrop(backdrop)
     Column(Modifier.fillMaxSize()) {
-        val (kicker, isPick) = kickerOf(home, shown)
-        HeroBanner(shown, kicker, isPick, Modifier.height(292.d), onOpen, watchFocus)
+        HeroInfo(home, shown, Modifier.height(292.d), onOpen, watchFocus)
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = home.listState) {
             if (app.torrtv.state.Library.progress.isNotEmpty()) {
                 item(key = "continue") { ContinueRow(onResume, { home.heroTarget = it },home.continueListState,{home.focusKey},{home.focusKey=it}) }
@@ -193,6 +250,7 @@ fun HomeScreen(home: HomeState, onOpen: (Media) -> Unit, onResume: (app.torrtv.s
             }
             item { Spacer(Modifier.height(30.d)) }
         }
+    }
     }
 }
 

@@ -8,6 +8,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -141,12 +146,17 @@ fun TopNav(
     onSelect: (Int) -> Unit,
     focus: List<FocusRequester>,
     updateReady: Boolean,
-    onExit: () -> Unit
+    onExit: () -> Unit,
+    onDown: (() -> Boolean)? = null
 ) {
     Row(
         Modifier.fillMaxWidth().height(NavHeight)
             .background(Brush.verticalGradient(listOf(Color(0xF008090D), Color(0x9908090D), Color.Transparent)))
             .padding(horizontal = 36.d)
+            // Надолу от менюто: на Начало екранът е под менюто и сам не се намира - отива се направо на „Гледай“.
+            .onPreviewKeyEvent { e ->
+                onDown != null && e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown && onDown()
+            }
             .focusGroup(),
         verticalAlignment = Alignment.CenterVertically
     ) {

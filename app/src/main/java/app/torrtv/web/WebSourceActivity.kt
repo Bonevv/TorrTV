@@ -906,9 +906,14 @@ class WebSourceActivity : AppCompatActivity() {
         val headers = streamHeaders(c)
         AppLog.d("web", "предавам на вградения плеър: ${Uri.parse(c.url).host}" + if (c === captured) "" else " (непроверено)")
         val captions = siteSubtitles.values.sortedBy { if (it.lang == "bg") 0 else 1 }
+        // Субтитрите, намерени, докато страницата се зареждаше (при отварянето ѝ още ги нямаше).
+        val found = p.req.feed?.results.orEmpty()
+        val ours = if (p.req.subsLater && p.req.subs.isEmpty()) found.distinctBy { it.lang }.take(2) else p.req.subs
+        val subs = if (Graph.prefs.subAuto) SiteSubs.pick(captions, ours) else p.req.subs
         val req = p.req.copy(
-            allSubs = (captions + p.req.allSubs).distinctBy { it.uid },
-            subs = if (Graph.prefs.subAuto) SiteSubs.pick(captions, p.req.subs) else p.req.subs,
+            allSubs = (captions + found + p.req.allSubs).distinctBy { it.uid },
+            subs = subs,
+            subsLater = p.req.subsLater && subs.isEmpty(),
             // „Продължи гледане“: вграденият плеър тръгва оттам, докъдето се е стигнало (и в страницата).
             resumeMs = maxOf(lastPosMs, p.req.resumeMs),
             webOrigin = WebSources.point(sources[idx])

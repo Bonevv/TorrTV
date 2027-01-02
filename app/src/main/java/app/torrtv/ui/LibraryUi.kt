@@ -182,7 +182,7 @@ fun FavoritesScreen(
         ActionMenu(
             m.title,
             listOf(
-                Triple(if (pr != null && !pr.nextUp) "▶  Продължи" else "▶  Гледай", C.text) {
+                Triple(if (pr != null && !pr.nextUp) "▶  Продължи" else "☰  Избери версия", C.text) {
                     menu = null
                     if (pr != null && !pr.nextUp) onResume(pr) else onWatch(m)
                 },

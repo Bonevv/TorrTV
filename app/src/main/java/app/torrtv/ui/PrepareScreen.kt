@@ -176,7 +176,8 @@ fun PrepareScreen(st: app.torrtv.state.DetailState? = null) {
                 onTorrent = { nt ->
                     val nextEpisode=ui.targetLabel.isNotBlank()
                     val subs=if(nextEpisode){if(Graph.prefs.subAuto)st.rankedSubs(nt).take(1) else emptyList()}else req.subs
-                    sc.start(st.playRequest(nt,subs,req.player,if(nextEpisode)0L else sc.resumeFrom))
+                    sc.start(st.playRequest(nt,subs,req.player,if(nextEpisode)0L else sc.resumeFrom,
+                        Graph.prefs.subAuto && subs.isEmpty() && (nextEpisode || req.subsLater)))
                 },
                 onWeb = { i -> sc.close(); app.torrtv.web.WebPlay.open(ctx, st.webSources(), i, st.webRequest()) },
                 onDismiss = { pickOpen = false }

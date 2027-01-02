@@ -49,6 +49,8 @@ fun App() {
     val home = Graph.home
     val streaming = Graph.stream.ui.stage != Stage.IDLE
     val tabFocus = remember { List(TAB_COUNT) { FocusRequester() } }
+    // „Гледай“ в банера на Начало: там отива стрелката надолу от менюто.
+    val homeFocus = remember { FocusRequester() }
     var exitAsk by remember { mutableStateOf(false) }
     // Веднъж след първото влизане с профил: какъв е боксът и какво се препоръчва.
     var boxAsk by remember { mutableStateOf(app.torrtv.data.Remote.enabled && !Graph.prefs.boxChecked) }
@@ -147,10 +149,10 @@ fun App() {
                 // Началото е с банер до горния ръб (под полупрозрачното меню); другите екрани започват под менюто.
                 Box(Modifier.fillMaxSize().padding(top = if (tab == 0) 0.d else NavHeight).underNav(tabFocus[tab])) {
                     when (tab) {
-                        0 -> HomeScreen(home, ::open, ::resume)
+                        0 -> HomeScreen(home, ::open, ::resume, homeFocus)
                         1 -> BrowseScreen(Graph.browseMovies, ::open)
                         2 -> BrowseScreen(Graph.browseTv, ::open)
-                        3 -> FavoritesScreen(::open, ::resume) { m -> open(m); stack.lastOrNull()?.autoPlay = true }
+                        3 -> FavoritesScreen(::open, ::resume) { m -> open(m); stack.lastOrNull()?.chooseOnOpen = true }
                         7 -> BrowseScreen(Graph.browseAnime, ::open)
                         4 -> DiceScreen(Graph.dice, ::open)
                         TAB_SEARCH -> SearchScreen(Graph.search, ::open)
@@ -159,7 +161,8 @@ fun App() {
                 }
                 TopNav(
                     selected = tab, settingsTab = TAB_SETTINGS, onSelect = { tab = it }, focus = tabFocus,
-                    updateReady = home.update != null, onExit = { exitAsk = true }
+                    updateReady = home.update != null, onExit = { exitAsk = true },
+                    onDown = if (tab == 0) ({ runCatching { homeFocus.requestFocus() }.isSuccess }) else null
                 )
             }
         }

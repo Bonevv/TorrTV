@@ -86,7 +86,9 @@ fun PlaySheet(st: DetailState, t: TorrentResult, resumeMs: Long = 0L, onSwitch: 
     fun begin(from: Long) {
         if (!started.compareAndSet(false, true)) return
         val chosen = rankedNow.filter { it.uid in pickedNow }
-        Graph.stream.start(st.playRequest(t, chosen, playerNow, from))
+        // Субтитрите още не са намерени: вграденият плеър ще зареди сам най-добрия, щом дойде.
+        val later = Graph.prefs.subAuto && !selectionTouched && chosen.isEmpty()
+        Graph.stream.start(st.playRequest(t, chosen, playerNow, from, later))
         onDismiss()
     }
     fun go(from: Long) {

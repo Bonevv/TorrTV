@@ -71,8 +71,20 @@ class StreamController(
         /** Дължина на филма / епизода в минути (0 = не се знае) - по нея се смятат сроковете на парчетата. */
         val runtimeMin: Int = 0,
         /** Уеб сайтът, от който идва потокът (null при торент) - за „Продължи гледане“. */
-        val webOrigin: app.torrtv.data.WebPoint? = null
+        val webOrigin: app.torrtv.data.WebPoint? = null,
+        /** Живият списък със субтитри: търсенето не спира, когато филмът тръгне (null - само [allSubs]). */
+        val feed: SubFeed? = null,
+        /** При пускане още нямаше субтитри: вграденият плеър зарежда сам най-добрия, щом се намери. */
+        val subsLater: Boolean = false
     )
+
+    /** Търсенето на субтитри от страницата на заглавието, видяно от плеъра. */
+    interface SubFeed {
+        /** Намерените досега, подредени за това видео (празно, ако страницата вече търси за друг епизод). */
+        val results: List<SubtitleResult>
+        /** Дали търсенето още върви. */
+        val searching: Boolean
+    }
 
     enum class Stage { IDLE, CONNECTING, METADATA, PICK_FILE, BUFFERING, READY, ERROR }
 
