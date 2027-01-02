@@ -1,7 +1,32 @@
 package app.torrtv.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -91,30 +116,48 @@ private fun BackdropImage(url: String) {
     AsyncImage(model = req, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
 }
 
+/** Горната част на Начало: с бутоните и без тях (когато фокусът е в редовете). Всичко в нея се събира и в двата. */
+private const val HERO_TOP = 288
+private const val HERO_ROWS = 236
+/** Редът с фокуса застава толкова под горната част. */
+private const val ROW_TOP = 20
+/** Редът, който се качва нагоре, изчезва плавно, докато измине толкова - не се реже на права линия. */
+private const val ROW_FADE = 36
+/** Празно между редовете, малко повече от [ROW_TOP]: редът отгоре излиза целият, не остава и ивица от него. */
+private const val ROW_GAP = ROW_TOP + 4
+
 /**
  * Надписите на банера горе вляво: вид, заглавие с главни тесни букви, кратка информация, описание и бутоните
- * „Гледай“ и „Любими“. Показва заглавието, на което е фокусът отдолу.
+ * „Гледай“ и „Любими“. Показва заглавието, на което е фокусът отдолу. Всяко нещо е на едно и също място, колкото и
+ * дълго да е заглавието (дългото е с по-малки букви), така че нищо не слиза върху редовете. Докато фокусът е в
+ * редовете ([buttons] = false), бутоните изчезват, но остават на мястото си - нагоре от първия ред фокусът пак идва
+ * на „Гледай“ и те се появяват.
  */
 @Composable
 private fun HeroInfo(
     home: HomeState, shown: State<Media?>, modifier: Modifier,
-    onWatch: (Media) -> Unit, watchFocus: FocusRequester
+    onWatch: (Media) -> Unit, watchFocus: FocusRequester, buttons: Boolean
 ) {
     val cur = shown.value
+    // Изчезват бързо, преди редовете да се качат; появяват се, след като редовете са слезли.
+    val buttonsAlpha by animateFloatAsState(
+        if (buttons) 1f else 0f,
+        if (Look.lite) tween(0) else if (buttons) tween(160, delayMillis = 90) else tween(110),
+        label = "heroButtons"
+    )
     Box(modifier.fillMaxWidth()) {
         if (cur == null) return@Box
         val (kicker, isPick) = kickerOf(home, cur)
         Column(
-            Modifier.align(Alignment.TopStart).padding(start = 36.d, top = NavHeight + 6.d).fillMaxWidth(0.5f),
-            verticalArrangement = Arrangement.spacedBy(7.d)
+            // Не се свива, когато горната част е по-ниска: бутоните не мърдат и не се смачкват.
+            Modifier.align(Alignment.TopStart).wrapContentHeight(Alignment.Top, unbounded = true)
+                .padding(start = 36.d, top = NavHeight + 6.d).fillMaxWidth(0.5f),
+            verticalArrangement = Arrangement.spacedBy(6.d)
         ) {
             if (kicker.isNotBlank()) {
-                Text(kicker, color = C.accent2, fontSize = 10.t, fontWeight = FontWeight.Bold, letterSpacing = 2.t, maxLines = 1)
+                Text(kicker, color = C.accent2, fontSize = 10.t, fontWeight = FontWeight.Bold, letterSpacing = 2.t, lineHeight = 14.t, maxLines = 1)
             }
-            Text(
-                cur.title.uppercase(), color = C.text, fontSize = 36.t, fontFamily = TitleFont, lineHeight = 37.t,
-                maxLines = 2, overflow = TextOverflow.Ellipsis
-            )
+            HeroTitle(cur.title)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val parts = ArrayList<Pair<String, Color>>()
                 if (cur.year.isNotBlank()) parts.add(cur.year to C.soft)
@@ -129,12 +172,30 @@ private fun HeroInfo(
             }
             Tags(heroTags(cur))
             Text2(cur.overview.ifBlank { "Няма описание." }, 12, Color(0xFFC3C7D0), FontWeight.Normal, 2)
-            Row(horizontalArrangement = Arrangement.spacedBy(9.d), modifier = Modifier.padding(top = 3.d)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(9.d), modifier = Modifier.padding(top = 3.d).graphicsLayer { alpha = buttonsAlpha }) {
                 PrimaryButton("▶  Гледай", { onWatch(cur) }, focusRequester = watchFocus)
                 val fav = app.torrtv.state.Library.isFavorite(cur.key)
                 PrimaryButton(if (fav) "♥  В любими" else "+  Любими", { app.torrtv.state.Library.toggleFavorite(cur) }, primary = false)
             }
         }
+    }
+}
+
+/** Заглавието: на един ред с едри букви, а ако не се събира - на два реда с по-дребни. */
+@Composable
+private fun HeroTitle(title: String) {
+    val text = title.uppercase()
+    val base = LocalTextStyle.current.merge(TextStyle(color = C.text, fontFamily = TitleFont))
+    val big = base.merge(TextStyle(fontSize = 36.t, lineHeight = 37.t))
+    val small = base.merge(TextStyle(fontSize = 28.t, lineHeight = 30.t))
+    val measurer = rememberTextMeasurer(cacheSize = 8)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val width = constraints.maxWidth
+        val oneLine = remember(text, width, big) {
+            !measurer.measure(text, big, maxLines = 1, constraints = Constraints(maxWidth = width)).hasVisualOverflow
+        }
+        if (oneLine) Text(text, style = big, maxLines = 1)
+        else Text(text, style = small, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -169,9 +230,8 @@ private fun HeroFollow(home: HomeState, shown: MutableState<Media?>, backdrop: M
     }
 }
 
-/** Знаците под заглавието: каквото се знае без да се пита мрежата. */
+/** Знаците под заглавието: каквото се знае без да се пита мрежата (че е сериал, вече пише над заглавието). */
 private fun heroTags(m: Media): List<String> = buildList {
-    if (m.type == MediaType.TV) add("СЕРИАЛ")
     if (Graph.prefs.webEnabled && Graph.bgWeb.has(m)) add("БГ аудио")
     app.torrtv.data.AnimeInfo.airing[m.key]?.let { add(app.torrtv.data.AnimeInfo.airingLabel(it)) }
 }
@@ -209,6 +269,43 @@ private fun kickerOf(home: HomeState, m: Media?): Pair<String, Boolean> {
     return (if (m.type == MediaType.TV) "СЕРИАЛ" else "ФИЛМ") to false
 }
 
+/** Списъкът с редовете не се мести сам при фокус: мести го [HomeScreen] (виж snap), за да застава редът на едно място. */
+@OptIn(ExperimentalFoundationApi::class)
+private val NoAutoScroll = object : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+}
+
+/**
+ * Един ред в Начало. Плакатите в него се местят встрани както обикновено ([spec]); щом фокусът влезе в реда - [snap].
+ * Когато редът се качва над мястото си (към надписите горе), плавно изчезва, вместо да се реже на права линия.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RowSlot(index: Int, list: LazyListState, spec: BringIntoViewSpec, snap: (Int) -> Unit, content: @Composable () -> Unit) {
+    val fade = ROW_FADE.d
+    val lite = Look.lite
+    CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
+        Box(
+            Modifier.fillMaxWidth()
+                .onFocusChanged { if (it.hasFocus) snap(index) }
+                .then(if (lite) Modifier else Modifier.graphicsLayer {
+                    // Чете се само при рисуване: при плъзгане не се преначертава нищо друго.
+                    val offset = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.offset
+                    alpha = if (offset == null || offset >= 0) 1f else (1f + offset / fade.toPx()).coerceIn(0f, 1f)
+                })
+        ) { content() }
+    }
+}
+
+/** Отбелязва, че заглавието е отворено с „Гледай“ горе: при връщане фокусът пак е там. */
+private const val HERO_KEY = "hero"
+
+/**
+ * Началото. Горе са надписите за заглавието, на което е фокусът, а отдолу - редовете с плакати. Редът, на който е
+ * фокусът, винаги застава на едно и също място под надписите, а редът над него излиза целият. Докато фокусът е в
+ * редовете, бутоните „Гледай“ и „Любими“ ги няма и редовете са по-нагоре. Назад от редовете качва най-горе.
+ */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun HomeScreen(
     home: HomeState, onOpen: (Media) -> Unit, onResume: (app.torrtv.state.Library.Progress) -> Unit,
@@ -226,29 +323,112 @@ fun HomeScreen(
     }
     // „Гледай“ в банера; същият се ползва и от менюто горе (надолу от менюто идва тук).
     val watchFocus = entry ?: remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    // Фокусът е в редовете. При връщане от заглавие, отворено от плакат, фокусът пак отива на плаката - затова
+    // горната част е без бутоните още от първия кадър (иначе всичко би подскочило).
+    var rowsFocused by remember { mutableStateOf(false) }
+    var returning by remember { mutableStateOf(home.focusKey != null && home.focusKey != HERO_KEY) }
+    val inRows = rowsFocused || returning
     // Първото влизане: фокусът е на „Гледай“ в банера (при връщане от заглавие - на плаката, от който е отворено).
     val hasHero by remember { derivedStateOf { shown.value != null } }
-    LaunchedEffect(hasHero) { if (hasHero && home.focusKey == null && !home.heroFocused) { home.heroFocused = true; watchFocus.tryRequest() } }
+    LaunchedEffect(hasHero) {
+        if (!hasHero) return@LaunchedEffect
+        if (home.focusKey == HERO_KEY) {
+            home.focusKey = null
+            watchFocus.tryRequest()
+        } else if (home.focusKey == null && !home.heroFocused) {
+            home.heroFocused = true
+            watchFocus.tryRequest()
+        }
+    }
+    // Плакатът вече го няма (например догледан филм от „Продължи гледане“): фокусът отива горе на „Гледай“.
+    LaunchedEffect(Unit) {
+        if (!returning) return@LaunchedEffect
+        delay(1500)
+        if (returning && !rowsFocused) {
+            returning = false
+            home.focusKey = null
+            home.listState.scrollToItem(0)
+            watchFocus.tryRequest()
+        }
+    }
+    // Назад от редовете: най-горе, на „Гледай“, и всички редове пак от първия плакат. Горе Назад пита за изход, както досега.
+    BackHandler(enabled = rowsFocused) {
+        scope.launch {
+            watchFocus.tryRequest()
+            home.listState.scrollToItem(0)
+            for (st in home.rowStates()) {
+                if (st.firstVisibleItemIndex > 0 || st.firstVisibleItemScrollOffset > 0) runCatching { st.scrollToItem(0) }
+            }
+        }
+    }
+    // Редът, в който влезе фокусът, застава горе на мястото си (редът отгоре излиза целият).
+    val snap: (Int) -> Unit = remember(home) {
+        { index ->
+            scope.launch {
+                val st = home.listState
+                val item = st.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                when {
+                    item == null -> if (Look.lite) st.scrollToItem(index) else st.animateScrollToItem(index)
+                    item.offset == 0 -> Unit
+                    Look.lite -> st.scrollBy(item.offset.toFloat())
+                    else -> st.animateScrollBy(item.offset.toFloat(), tween(260, easing = FastOutSlowInEasing))
+                }
+            }
+            Unit
+        }
+    }
+    val heroHeight by animateDpAsState(
+        (if (inRows) HERO_ROWS else HERO_TOP).d, tween(if (Look.lite) 0 else 240, easing = FastOutSlowInEasing), label = "hero"
+    )
+    // Плакатите в един ред се местят встрани както досега (на телевизора - с фокуса малко вляво от средата).
+    val rowSpec = LocalBringIntoViewSpec.current
     Box(Modifier.fillMaxSize()) {
     HomeBackdrop(backdrop)
     Column(Modifier.fillMaxSize()) {
-        HeroInfo(home, shown, Modifier.height(292.d), onOpen, watchFocus)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = home.listState) {
-            if (app.torrtv.state.Library.progress.isNotEmpty()) {
-                item(key = "continue") { ContinueRow(onResume, { home.heroTarget = it },home.continueListState,{home.focusKey},{home.focusKey=it}) }
-            }
-            items(home.picks, key = { "pick-" + it.type.path }) { row ->
-                PicksRow(home, row, onOpen)
-            }
-            if (app.torrtv.state.Library.favorites.isNotEmpty()) {
-                item(key = "favs") {
-                    MediaRow("Любими", app.torrtv.state.Library.favorites.take(20), onOpen, { home.heroTarget = it },home.favoriteListState,{home.focusKey},{home.focusKey=it})
+        HeroInfo(home, shown, Modifier.height(heroHeight), { m -> home.focusKey = HERO_KEY; onOpen(m) }, watchFocus, buttons = !inRows)
+        CompositionLocalProvider(LocalBringIntoViewSpec provides NoAutoScroll) {
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f)
+                    .onFocusChanged {
+                        rowsFocused = it.hasFocus
+                        if (it.hasFocus) returning = false
+                    }
+                    // Нагоре от първия ред - винаги на „Гледай“ (не на „Любими“, колкото и вдясно да е плакатът).
+                    .focusProperties { exit = { dir -> if (dir == FocusDirection.Up) watchFocus else FocusRequester.Default } }
+                    .focusGroup(),
+                state = home.listState,
+                // Отдолу има място, за да застане горе и последният ред.
+                contentPadding = PaddingValues(top = ROW_TOP.d, bottom = 120.d),
+                verticalArrangement = Arrangement.spacedBy(ROW_GAP.d)
+            ) {
+                var n = 0
+                if (app.torrtv.state.Library.progress.isNotEmpty()) {
+                    val i = n++
+                    item(key = "continue") {
+                        RowSlot(i, home.listState, rowSpec, snap) {
+                            ContinueRow(onResume, { home.heroTarget = it }, home.continueListState, { home.focusKey }, { home.focusKey = it })
+                        }
+                    }
+                }
+                val picksAt = n
+                n += home.picks.size
+                itemsIndexed(home.picks, key = { _, r -> "pick-" + r.type.path }) { j, row ->
+                    RowSlot(picksAt + j, home.listState, rowSpec, snap) { PicksRow(home, row, onOpen) }
+                }
+                if (app.torrtv.state.Library.favorites.isNotEmpty()) {
+                    val i = n++
+                    item(key = "favs") {
+                        RowSlot(i, home.listState, rowSpec, snap) {
+                            MediaRow("Любими", app.torrtv.state.Library.favorites.take(20), onOpen, { home.heroTarget = it }, home.favoriteListState, { home.focusKey }, { home.focusKey = it })
+                        }
+                    }
+                }
+                val rowsAt = n
+                itemsIndexed(home.rows, key = { _, r -> r.id }) { j, row ->
+                    RowSlot(rowsAt + j, home.listState, rowSpec, snap) { HomeRow(home, row, onOpen) }
                 }
             }
-            items(home.rows, key = { it.id }) { row ->
-                HomeRow(home, row, onOpen)
-            }
-            item { Spacer(Modifier.height(30.d)) }
         }
     }
     }

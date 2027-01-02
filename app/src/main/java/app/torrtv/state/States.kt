@@ -130,6 +130,9 @@ class HomeState {
     val listState = LazyListState()
     val continueListState=LazyListState()
     val favoriteListState=LazyListState()
+    /** Всички редове на Начало (за Назад: пак от първия плакат). */
+    fun rowStates(): List<LazyListState> =
+        listOf(continueListState, favoriteListState) + picks.map { it.listState } + rows.map { it.listState }
     var heroTarget by mutableStateOf<Media?>(null)
     /** Фокусът е слаган на „Гледай“ в банера (само веднъж - после се помни мястото в редовете). */
     var heroFocused = false
