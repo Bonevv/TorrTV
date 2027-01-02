@@ -27,6 +27,20 @@ data class Media(
 
 data class Genre(val id: Int, val name: String)
 
+/**
+ * Откъде е гледано от уеб сайт - за „Продължи гледане“. Пази се страницата, а не адресът на самото видео (той изтича).
+ * [lookup] - адресите на този сайт се взимат наново (БГ сайтовете и готовите потоци): тогава се търси същият сайт
+ * и същият плеър; иначе страницата [page] се отваря направо.
+ */
+data class WebPoint(
+    val host: String,
+    val page: String,
+    val player: String,
+    val lookup: Boolean,
+    val playerOnly: Boolean = false,
+    val originalPlayer: Boolean = false
+)
+
 data class Page<T>(val items: List<T>, val page: Int, val totalPages: Int)
 
 data class SeasonInfo(val number: Int, val name: String, val episodes: Int)
@@ -52,6 +66,38 @@ data class Detail(
     val status: String,
     val isAnime: Boolean
 )
+
+/**
+ * „Колко време имаш?“: филтър по дължина. При филмите - дължината на филма, при сериалите - на един епизод,
+ * а „За един уикенд“ са мини сериалите (TMDB ги отбелязва като вид 2). Границите са в минути.
+ */
+object TimeBudget {
+    class Option(val key: String, val label: String, val minMin: Int?, val maxMin: Int?, val miniseries: Boolean = false)
+
+    val movie: List<Option> = listOf(
+        Option("m90", "До 1 ч 30 мин", 40, 90),
+        Option("m120", "До 2 ч", 40, 120),
+        Option("m150", "До 2 ч 30 мин", 40, 150),
+        Option("long", "Цяла вечер (над 2 ч 30 мин)", 151, null)
+    )
+
+    val tv: List<Option> = listOf(
+        Option("e30", "Кратки епизоди (до 30 мин)", 1, 30),
+        Option("e60", "Епизоди до 1 ч", 1, 60),
+        Option("mini", "За един уикенд (мини сериали)", null, null, miniseries = true)
+    )
+
+    fun forType(t: MediaType): List<Option> = if (t == MediaType.MOVIE) movie else tv
+
+    fun find(t: MediaType, key: String?): Option? = if (key == null) null else forType(t).firstOrNull { it.key == key }
+
+    /** [runtime] е в минути (0 - неизвестна); [miniseries] - сериалът е мини сериал. */
+    fun fits(o: Option, runtime: Int, miniseries: Boolean): Boolean {
+        if (o.miniseries) return miniseries
+        if (runtime <= 0) return false
+        return (o.minMin == null || runtime >= o.minMin) && (o.maxMin == null || runtime <= o.maxMin)
+    }
+}
 
 /** Статични имена на жанровете - без излишни заявки към мрежата. */
 /** Най-известните платформи. Кои от тях има в България и с какви номера, се взема от TMDB (виж [resolve]). */

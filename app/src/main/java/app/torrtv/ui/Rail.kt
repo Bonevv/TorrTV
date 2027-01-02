@@ -48,6 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import app.torrtv.state.Graph
 import app.torrtv.torrent.StreamController.Stage
 import kotlinx.coroutines.delay
@@ -58,24 +61,33 @@ import kotlin.math.sin
 /** Иконите на панела са нарисувани с линии - няма нужда от файлове с картинки. */
 internal enum class Glyph { HOME, MOVIES, SERIES, HEART, SEARCH, DICE, ANIME, SETTINGS, POWER }
 
-/** Позиция в панела: кой таб отваря (индексът в App), име и иконка. */
-private class RailEntry(val tab: Int, val label: String, val glyph: Glyph)
+/** Раздел в горното меню: кой таб отваря (индексът в App) и име. */
+private class NavEntry(val tab: Int, val label: String)
 
-private val entries = listOf(
-    RailEntry(0, "Начало", Glyph.HOME),
-    RailEntry(1, "Филми", Glyph.MOVIES),
-    RailEntry(2, "Сериали", Glyph.SERIES),
-    RailEntry(7, "Аниме", Glyph.ANIME),
-    RailEntry(3, "Любими", Glyph.HEART),
-    RailEntry(5, "Търсене", Glyph.SEARCH),
-    RailEntry(4, "Зарче", Glyph.DICE),
-    RailEntry(6, "Настройки", Glyph.SETTINGS)
+private val tabs = listOf(
+    NavEntry(0, "Начало"),
+    NavEntry(1, "Филми"),
+    NavEntry(2, "Сериали"),
+    NavEntry(7, "Аниме"),
+    NavEntry(3, "Любими")
 )
 
+/** Кръглите бутони вдясно: търсене, зарче, настройки. */
+private class NavIcon(val tab: Int, val label: String, val glyph: Glyph)
+
+private val icons = listOf(
+    NavIcon(5, "Търсене", Glyph.SEARCH),
+    NavIcon(4, "Зарче: какво да гледаме", Glyph.DICE),
+    NavIcon(6, "Настройки", Glyph.SETTINGS)
+)
+
+/** Височината на горното меню: съдържанието на другите екрани започва под него. */
+val NavHeight: androidx.compose.ui.unit.Dp
+    @Composable get() = 58.d
+
 /**
- * Съдържанието до панела е отделна група: нагоре и надолу фокусът не излиза от него. Без това "надолу" от
- * последния ред стига до бутона "Изход", защото той е най-близкото нещо отдолу. Наляво се влиза в панела както преди.
- * [up] е накъде води "нагоре" от най-горния ред (например към полето за търсене над мрежата); без него нагоре не излиза.
+ * Част от екрана като отделна група: надолу фокусът не излиза от нея, а нагоре от най-горния ред отива на [up]
+ * (например полето за търсене над мрежата); без него нагоре не излиза. Встрани се излиза както обикновено.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun Modifier.stayInContent(up: FocusRequester? = null): Modifier = this
@@ -90,9 +102,40 @@ internal fun Modifier.stayInContent(up: FocusRequester? = null): Modifier = this
     }
     .focusGroup()
 
-/** Страничен панел: лого, раздели и отдолу "Изход". */
+/** Целият екран под горното меню: нагоре от най-горния ред се отива в менюто ([up]), другаде не се излиза. */
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun Modifier.underNav(up: FocusRequester): Modifier = this
+    .focusProperties {
+        exit = { dir -> if (dir == FocusDirection.Up) up else FocusRequester.Cancel }
+    }
+    .focusGroup()
+
+/** Логото: червен триъгълник и „Torr“ + червено „TV“. */
 @Composable
-fun SideRail(
+fun Logo(size: Int = 20) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size((size + 2).d)) {
+            val w = this.size.width
+            val h = this.size.height
+            val p = Path()
+            p.moveTo(w * 0.25f, h * 0.12f)
+            p.lineTo(w * 0.92f, h * 0.5f)
+            p.lineTo(w * 0.25f, h * 0.88f)
+            p.close()
+            drawPath(p, C.accent)
+        }
+        Spacer(Modifier.width(6.d))
+        Text("Torr", color = C.text, fontSize = size.t, fontFamily = TitleFont, maxLines = 1)
+        Text("TV", color = C.accent2, fontSize = size.t, fontFamily = TitleFont, maxLines = 1)
+    }
+}
+
+/**
+ * Горното меню: лого, разделите (избраният е червен) и вдясно търсене, зарче, настройки и изход.
+ * OK отваря раздела; надолу влиза в съдържанието.
+ */
+@Composable
+fun TopNav(
     selected: Int,
     settingsTab: Int,
     onSelect: (Int) -> Unit,
@@ -100,91 +143,68 @@ fun SideRail(
     updateReady: Boolean,
     onExit: () -> Unit
 ) {
-    // "Изход" е най-долу и затова е най-близкото нещо под съдържанието. Достъпен е само отвътре на панела.
-    var railFocused by remember { mutableStateOf(false) }
-    Column(
-        Modifier
-            .onFocusChanged { railFocused = it.hasFocus }
-            .width(76.d)
-            .fillMaxHeight()
-            .background(Brush.verticalGradient(listOf(Color(0xFF0C1019), C.bg)))
-            .padding(top = 12.d, bottom = 8.d),
-        horizontalAlignment = Alignment.CenterHorizontally
+    Row(
+        Modifier.fillMaxWidth().height(NavHeight)
+            .background(Brush.verticalGradient(listOf(Color(0xF008090D), Color(0x9908090D), Color.Transparent)))
+            .padding(horizontal = 36.d)
+            .focusGroup(),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("TORR", color = C.text, fontSize = 11.t, fontWeight = FontWeight.Light, letterSpacing = 2.t, maxLines = 1)
-            Text("TV", color = C.accent, fontSize = 17.t, fontWeight = FontWeight.Black, letterSpacing = 1.t, maxLines = 1)
-            Signature(large = false)
-        }
-        Spacer(Modifier.height(6.d))
-        entries.forEach { e ->
-            val upd = updateReady && e.tab == settingsTab
-            RailItem(
-                if (upd) "Обнови" else e.label, e.glyph, selected == e.tab, upd,
-                { onSelect(e.tab) }, focus[e.tab]
-            )
-            Spacer(Modifier.height(2.d))
+        Logo()
+        Spacer(Modifier.width(26.d))
+        Row(horizontalArrangement = Arrangement.spacedBy(4.d), verticalAlignment = Alignment.CenterVertically) {
+            tabs.forEach { e -> NavTab(e.label, selected == e.tab, { onSelect(e.tab) }, focus[e.tab]) }
         }
         Spacer(Modifier.weight(1f))
-        RailItem("Изход", Glyph.POWER, false, false, onExit, null, enabled = railFocused)
+        Row(horizontalArrangement = Arrangement.spacedBy(9.d), verticalAlignment = Alignment.CenterVertically) {
+            icons.forEach { i ->
+                NavRound(i.glyph, i.label, selected == i.tab, updateReady && i.tab == settingsTab, { onSelect(i.tab) }, focus[i.tab])
+            }
+            NavRound(Glyph.POWER, "Изход", false, false, onExit, null)
+        }
     }
 }
 
-private val allura = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(app.torrtv.R.font.allura))
-
-/** Подпис на автора: ръкописен шрифт (Allura, лиценз OFL), меко бяло, без сянка и блясък. */
 @Composable
-fun Signature(large: Boolean) {
-    val c = Color(0xFFE5E1DA)
-    Text("by V. Bonev", color = c, fontFamily = allura, fontSize = if (large) 26.t else 14.t, maxLines = 1, softWrap = false)
+private fun NavTab(label: String, selected: Boolean, onClick: () -> Unit, focusRequester: FocusRequester) {
+    Focusable(onClick, Modifier, RoundedCornerShape(50), 1.04f, ring = false, focusRequester = focusRequester) { f ->
+        Box(
+            Modifier.background(
+                when {
+                    f -> C.text
+                    selected -> C.accent
+                    else -> Color.Transparent
+                }
+            ).padding(horizontal = 13.d, vertical = 7.d)
+        ) {
+            Text(
+                label, color = if (f) C.bg else if (selected) C.onAccent else C.soft, fontSize = 12.t,
+                fontWeight = if (selected || f) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1
+            )
+        }
+    }
 }
 
 @Composable
-private fun RailItem(
-    label: String,
-    glyph: Glyph,
-    selected: Boolean,
-    dot: Boolean,
-    onClick: () -> Unit,
-    focusRequester: FocusRequester?,
-    enabled: Boolean = true
-) {
+private fun NavRound(glyph: Glyph, label: String, selected: Boolean, dot: Boolean, onClick: () -> Unit, focusRequester: FocusRequester?) {
     Focusable(
-        onClick, Modifier.focusProperties { canFocus = enabled }.width(64.d).height(46.d), RoundedCornerShape(12.d), 1.05f,
-        ring = false, focusRequester = focusRequester
+        onClick,
+        Modifier.size(33.d).semantics { contentDescription = label },
+        RoundedCornerShape(50), 1.06f, ring = false, focusRequester = focusRequester
     ) { f ->
-        val fg = when {
-            f -> C.text
-            selected || dot -> C.accent
-            else -> C.dim
-        }
         Box(
             Modifier.fillMaxSize().background(
                 when {
-                    f -> Color(0x29FFFFFF)
-                    selected -> Color(0x1AE9B44C)
-                    else -> Color.Transparent
+                    f -> C.text
+                    selected -> C.accent
+                    else -> C.ghost
                 }
-            )
-        )
-        if (selected) {
-            Box(
-                Modifier.align(Alignment.CenterStart).width(3.d).height(24.d)
-                    .clip(RoundedCornerShape(2.d)).background(C.accent)
-            )
+            ),
+            contentAlignment = Alignment.Center
+        ) {
+            GlyphIcon(glyph, if (f) C.bg else if (selected) C.onAccent else C.soft, Modifier.size(16.d))
         }
-        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box {
-                GlyphIcon(glyph, fg, Modifier.size(20.d))
-                if (dot) {
-                    Box(
-                        Modifier.align(Alignment.TopEnd).size(7.d).clip(RoundedCornerShape(50)).background(C.accent)
-                    )
-                }
-            }
-            Spacer(Modifier.height(3.d))
-            Text(label, color = fg, fontSize = 9.t, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        }
+        if (dot) Box(Modifier.align(Alignment.TopEnd).padding(3.d).size(8.d).clip(RoundedCornerShape(50)).background(C.accent2))
     }
 }
 

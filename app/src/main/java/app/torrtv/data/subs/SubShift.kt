@@ -2,8 +2,8 @@ package app.torrtv.data.subs
 
 import java.util.Locale
 
-/** Една реплика: кога започва (мс, без изместване) и текстът й. */
-class SubCue(val startMs: Long, val text: String)
+/** Една реплика: кога започва и кога свършва (мс, без изместване) и текстът й. */
+class SubCue(val startMs: Long, val text: String, val endMs: Long = startMs + 2000)
 
 /** Мести всички времена в субтитрите напред (+) или назад (-). Работи за SRT, VTT и ASS/SSA. */
 object SubShift {
@@ -107,28 +107,37 @@ object SubShift {
                 val m = assTime.find(parts[1].trim()) ?: continue
                 val ms = ((m.groupValues[1].toLong() * 60 + m.groupValues[2].toLong()) * 60 + m.groupValues[3].toLong()) * 1000 +
                     m.groupValues[4].toLong() * 10
+                val e = assTime.find(parts[2].trim())?.let { x ->
+                    ((x.groupValues[1].toLong() * 60 + x.groupValues[2].toLong()) * 60 + x.groupValues[3].toLong()) * 1000 + x.groupValues[4].toLong() * 10
+                }
                 val t = clean(parts[9])
-                if (t.isNotEmpty()) out.add(SubCue(ms, t))
+                if (t.isNotEmpty()) out.add(SubCue(ms, t, if (e != null && e > ms) e else ms + 2000))
             }
         } else {
             var start = -1L
+            var end = -1L
             val sb = StringBuilder()
             fun flush() {
                 if (start >= 0) {
                     val t = clean(sb.toString())
-                    if (t.isNotEmpty()) out.add(SubCue(start, t))
+                    if (t.isNotEmpty()) out.add(SubCue(start, t, if (end > start) end else start + 2000))
                 }
                 start = -1L
+                end = -1L
                 sb.setLength(0)
+            }
+            fun ms(f: MatchResult): Long {
+                val h = f.groupValues[1].ifEmpty { "0" }.toLong()
+                return ((h * 60 + f.groupValues[2].toLong()) * 60 + f.groupValues[3].toLong()) * 1000 +
+                    f.groupValues[5].padEnd(3, '0').take(3).toLong()
             }
             for (line in text.lineSequence()) {
                 if (line.contains("-->")) {
                     flush()
-                    val f = stamp.find(line)
-                    if (f != null) {
-                        val h = f.groupValues[1].ifEmpty { "0" }.toLong()
-                        start = ((h * 60 + f.groupValues[2].toLong()) * 60 + f.groupValues[3].toLong()) * 1000 +
-                            f.groupValues[5].padEnd(3, '0').take(3).toLong()
+                    val all = stamp.findAll(line).toList()
+                    if (all.isNotEmpty()) {
+                        start = ms(all[0])
+                        end = if (all.size > 1) ms(all[1]) else -1L
                     }
                 } else if (line.isBlank()) flush()
                 else if (start >= 0) sb.append(' ').append(line.trim())

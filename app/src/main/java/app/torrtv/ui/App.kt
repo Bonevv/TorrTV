@@ -24,8 +24,9 @@ import app.torrtv.state.DetailState
 import app.torrtv.state.Graph
 import app.torrtv.state.Library
 import app.torrtv.torrent.StreamController.Stage
+import kotlinx.coroutines.launch
 
-/** Брой раздели в страничния панел (виж SideRail); 6 е "Настройки". */
+/** Брой раздели в горното меню (виж TopNav); 6 е "Настройки". */
 private const val TAB_COUNT = 8
 private const val TAB_SEARCH = 5
 private const val TAB_SETTINGS = 6
@@ -43,6 +44,8 @@ fun App() {
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     // "Продължи гледане" от началото: отваря заглавието и пуска диалога, щом данните са заредени.
     var pending by remember { mutableStateOf<Library.Progress?>(null) }
+    // Търсенето на същия уеб сайт не бива да спира, когато се смени [pending].
+    val resumeScope = androidx.compose.runtime.rememberCoroutineScope()
     val home = Graph.home
     val streaming = Graph.stream.ui.stage != Stage.IDLE
     val tabFocus = remember { List(TAB_COUNT) { FocusRequester() } }
@@ -111,8 +114,9 @@ fun App() {
         val pr = pending
         val st = stack.lastOrNull()
         if (pr != null && st != null && st.detail?.media?.key == pr.media.key) {
-            sheet = Sheet(st, pr.torrent(), pr.posMs)
             pending = null
+            // Гледано от уеб сайт: същият сайт и от същото място; иначе - диалогът с торента.
+            if (pr.web != null) resumeScope.launch { WebResume.open(ctx, st, pr) } else sheet = Sheet(st, pr.torrent(), pr.posMs)
         }
     }
 
@@ -135,27 +139,28 @@ fun App() {
             DetailScreen(
                 top, onOpen = { open(it) },
                 onPlay = { t, at -> sheet = Sheet(top, t, at) },
-                sheetOpen = sheet != null || pending != null
+                sheetOpen = sheet != null || pending != null,
+                onBack = { pop() }
             )
         } else {
-            Row(Modifier.fillMaxSize()) {
-                SideRail(
-                    selected = tab, settingsTab = TAB_SETTINGS, onSelect = { tab = it }, focus = tabFocus,
-                    updateReady = home.update != null, onExit = { exitAsk = true }
-                )
-                // Началото е с банер до горния ръб; другите екрани получават малък отстъп отгоре.
-                Box(Modifier.weight(1f).fillMaxHeight().padding(top = if (tab == 0) 0.d else 14.d).stayInContent()) {
+            Box(Modifier.fillMaxSize()) {
+                // Началото е с банер до горния ръб (под полупрозрачното меню); другите екрани започват под менюто.
+                Box(Modifier.fillMaxSize().padding(top = if (tab == 0) 0.d else NavHeight).underNav(tabFocus[tab])) {
                     when (tab) {
                         0 -> HomeScreen(home, ::open, ::resume)
                         1 -> BrowseScreen(Graph.browseMovies, ::open)
                         2 -> BrowseScreen(Graph.browseTv, ::open)
-                        3 -> FavoritesScreen(::open)
+                        3 -> FavoritesScreen(::open, ::resume) { m -> open(m); stack.lastOrNull()?.autoPlay = true }
                         7 -> BrowseScreen(Graph.browseAnime, ::open)
                         4 -> DiceScreen(Graph.dice, ::open)
                         TAB_SEARCH -> SearchScreen(Graph.search, ::open)
                         else -> SettingsScreen()
                     }
                 }
+                TopNav(
+                    selected = tab, settingsTab = TAB_SETTINGS, onSelect = { tab = it }, focus = tabFocus,
+                    updateReady = home.update != null, onExit = { exitAsk = true }
+                )
             }
         }
 

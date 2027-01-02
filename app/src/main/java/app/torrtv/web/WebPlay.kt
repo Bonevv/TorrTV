@@ -17,7 +17,7 @@ object WebPlay {
         if (sources.isEmpty()) return
         val selected = sources[start.coerceIn(0, sources.size - 1)]
         if (selected.direct && !selected.originalPlayer) {
-            val request = req.copy(fitTitle = selected.release.ifBlank { null })
+            val request = req.copy(fitTitle = selected.release.ifBlank { null }, webOrigin = WebSources.point(selected))
             app.torrtv.state.Graph.stream.playWeb(selected.url, selected.headers, request, selected.host)
             return
         }

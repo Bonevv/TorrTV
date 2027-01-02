@@ -3,6 +3,8 @@ package app.torrtv.ui
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,58 +46,92 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+/**
+ * Големият банер горе: картината вдясно, заглавието с главни тесни букви, кратка информация, описание и
+ * бутоните „Гледай“ и „Любими“. Показва заглавието, на което е фокусът отдолу (сменя се със закъснение).
+ */
 @Composable
-fun HeroBanner(m: Media?, kicker: String, isPick: Boolean, modifier: Modifier = Modifier) {
+fun HeroBanner(
+    m: Media?, kicker: String, isPick: Boolean, modifier: Modifier = Modifier,
+    onWatch: ((Media) -> Unit)? = null, watchFocus: FocusRequester? = null
+) {
     Box(modifier.fillMaxWidth()) {
         Crossfade(targetState = m, animationSpec = tween(if (Look.lite) 0 else 350), label = "hero") { cur ->
             Box(Modifier.fillMaxSize()) {
                 if (cur != null) {
-                    Img(Look.img(cur.backdropPath ?: cur.posterPath, "w780"), Modifier.fillMaxSize())
+                    Img(
+                        Look.img(cur.backdropPath ?: cur.posterPath, "w780"),
+                        Modifier.align(Alignment.TopEnd).fillMaxWidth(0.72f).fillMaxHeight()
+                    )
                 }
+                // Отляво и отдолу картината преминава в черно - текстът се чете и върху светъл кадър.
                 Box(
                     Modifier.fillMaxSize().background(
-                        Brush.horizontalGradient(listOf(Color(0xF507090E), Color(0x9907090E), Color.Transparent))
+                        Brush.horizontalGradient(0f to C.bg, 0.3f to Color(0xDB08090D), 0.62f to Color(0x0008090D))
                     )
                 )
                 Box(
                     Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(listOf(Color.Transparent, Color(0x0007090E), C.bg))
+                        Brush.verticalGradient(0.55f to Color(0x0008090D), 1f to C.bg)
                     )
                 )
-                if (cur != null) {
-                    Column(
-                        Modifier.align(Alignment.BottomStart).padding(start = 36.d, bottom = 14.d).fillMaxWidth(0.5f)
-                    ) {
-                        if (kicker.isNotBlank()) {
-                            Text(
-                                kicker, color = C.accent, fontSize = 10.t, fontWeight = FontWeight.Bold,
-                                letterSpacing = 2.t, maxLines = 1
-                            )
-                            Spacer(Modifier.height(4.d))
-                        }
-                        Text2(cur.title, 32, C.text, FontWeight.ExtraBold, 2)
-                        Spacer(Modifier.height(6.d))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val parts = ArrayList<Pair<String, Color>>()
-                            if (cur.rating > 0) parts.add("★ " + String.format(Locale.US, "%.1f", cur.rating) to C.gold)
-                            if (cur.year.isNotBlank()) parts.add(cur.year to Color(0xFFC9CFDC))
-                            if (isPick) parts.add((if (cur.type == MediaType.TV) "Сериал" else "Филм") to Color(0xFFC9CFDC))
-                            val g = genreLine(cur)
-                            if (g.isNotBlank()) parts.add(g to Color(0xFFC9CFDC))
-                            parts.forEachIndexed { i, (t, c) ->
-                                if (i > 0) {
-                                    Spacer(Modifier.width(8.d))
-                                    Box(Modifier.size(3.d).clip(RoundedCornerShape(50)).background(Color(0xFF6E778A)))
-                                    Spacer(Modifier.width(8.d))
-                                }
-                                Text2(t, 12, c, if (i == 0 && cur.rating > 0) FontWeight.Bold else FontWeight.Medium, 1)
-                            }
-                        }
-                        Spacer(Modifier.height(6.d))
-                        Text2(cur.overview.ifBlank { "Няма описание." }, 12, Color(0xFFC4CAD8), FontWeight.Normal, 2)
-                    }
+            }
+        }
+        val cur = m ?: return@Box
+        Column(
+            Modifier.align(Alignment.TopStart).padding(start = 36.d, top = NavHeight + 6.d).fillMaxWidth(0.5f),
+            verticalArrangement = Arrangement.spacedBy(7.d)
+        ) {
+            if (kicker.isNotBlank()) {
+                Text(kicker, color = C.accent2, fontSize = 10.t, fontWeight = FontWeight.Bold, letterSpacing = 2.t, maxLines = 1)
+            }
+            Text(
+                cur.title.uppercase(), color = C.text, fontSize = 36.t, fontFamily = TitleFont, lineHeight = 37.t,
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val parts = ArrayList<Pair<String, Color>>()
+                if (cur.year.isNotBlank()) parts.add(cur.year to C.soft)
+                if (isPick) parts.add((if (cur.type == MediaType.TV) "Сериал" else "Филм") to C.soft)
+                val g = genreLine(cur, 2)
+                if (g.isNotBlank()) parts.add(g to C.soft)
+                if (cur.rating > 0) parts.add("★ " + String.format(Locale.US, "%.1f", cur.rating) to C.gold)
+                parts.forEachIndexed { i, (t, c) ->
+                    if (i > 0) Text2("  ·  ", 12, C.dim, FontWeight.Medium, 1)
+                    Text2(t, 12, c, if (c == C.gold) FontWeight.Bold else FontWeight.Medium, 1)
                 }
             }
+            Tags(heroTags(cur))
+            Text2(cur.overview.ifBlank { "Няма описание." }, 12, Color(0xFFB7BCC7), FontWeight.Normal, 2)
+            if (onWatch != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(9.d), modifier = Modifier.padding(top = 3.d)) {
+                    PrimaryButton("▶  Гледай", { onWatch(cur) }, focusRequester = watchFocus)
+                    val fav = app.torrtv.state.Library.isFavorite(cur.key)
+                    PrimaryButton(if (fav) "♥  В любими" else "+  Любими", { app.torrtv.state.Library.toggleFavorite(cur) }, primary = false)
+                }
+            }
+        }
+    }
+}
+
+/** Знаците под заглавието: каквото се знае без да се пита мрежата. */
+private fun heroTags(m: Media): List<String> = buildList {
+    if (m.type == MediaType.TV) add("СЕРИАЛ")
+    if (Graph.prefs.webEnabled && Graph.bgWeb.has(m)) add("БГ аудио")
+    app.torrtv.data.AnimeInfo.airing[m.key]?.let { add(app.torrtv.data.AnimeInfo.airingLabel(it)) }
+}
+
+/** Рамкирани знаци (4K, БГ аудио...): златните са за качеството. */
+@Composable
+fun Tags(tags: List<String>) {
+    if (tags.isEmpty()) return
+    Row(horizontalArrangement = Arrangement.spacedBy(6.d)) {
+        tags.forEach { t ->
+            val gold = t == "4K" || t.startsWith("4K ")
+            Box(
+                Modifier.border(1.d, if (gold) C.gold else Color(0x59FFFFFF), RoundedCornerShape(5.d))
+                    .padding(horizontal = 8.d, vertical = 3.d)
+            ) { Text2(t, 10, if (gold) C.gold else C.text, FontWeight.Bold, 1) }
         }
     }
 }
@@ -134,9 +170,12 @@ fun HomeScreen(home: HomeState, onOpen: (Media) -> Unit, onResume: (app.torrtv.s
             home.listState.layoutInfo.visibleItemsInfo.maxOfOrNull { v -> home.rows.indexOfFirst { it.id == v.key } } ?: -1
         }.collect { home.warm(it) }
     }
+    val watchFocus = remember { FocusRequester() }
+    // Първото влизане: фокусът е на „Гледай“ в банера (при връщане от заглавие - на плаката, от който е отворено).
+    LaunchedEffect(shown != null) { if (shown != null && home.focusKey == null && !home.heroFocused) { home.heroFocused = true; watchFocus.tryRequest() } }
     Column(Modifier.fillMaxSize()) {
         val (kicker, isPick) = kickerOf(home, shown)
-        HeroBanner(shown, kicker, isPick, Modifier.height(215.d))
+        HeroBanner(shown, kicker, isPick, Modifier.height(292.d), onOpen, watchFocus)
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = home.listState) {
             if (app.torrtv.state.Library.progress.isNotEmpty()) {
                 item(key = "continue") { ContinueRow(onResume, { home.heroTarget = it },home.continueListState,{home.focusKey},{home.focusKey=it}) }

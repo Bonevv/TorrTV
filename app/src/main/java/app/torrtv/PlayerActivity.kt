@@ -49,6 +49,9 @@ import app.torrtv.data.subs.LineSync
 import app.torrtv.data.subs.SubCheck
 import app.torrtv.data.subs.SubRank
 import app.torrtv.data.subs.SubShift
+import app.torrtv.data.subs.AutoSync
+import app.torrtv.data.subs.SpeechLog
+import app.torrtv.data.subs.SpeechSync
 import app.torrtv.data.subs.SubtitleResult
 import app.torrtv.state.Graph
 import app.torrtv.state.Library
@@ -61,6 +64,7 @@ import app.torrtv.web.WebHealth
 import app.torrtv.web.WebPlay
 import app.torrtv.web.WebSourceActivity
 import kotlin.concurrent.thread
+import kotlinx.coroutines.launch
 
 /** Колко чака вграденият плеър локалния торент сървър: свързване и всяко четене. */
 private const val TORRENT_CONNECT_MS = 10_000
@@ -82,6 +86,14 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var syncBar: LinearLayout
     private lateinit var syncValue: TextView
     private var offsetMs = 0L
+    /** Наместване по говора: какво е чуто досега и решенията за избрания субтитър. */
+    private val speech = SpeechLog()
+    private var auto = AutoSync()
+    private var autoUid: String? = null
+    private var autoBusy = false
+    private var autoAt = 0L
+    @Volatile
+    private var autoCues: Pair<String, List<Pair<Long, Long>>>? = null
     private var pbUrl = ""
     private var req: StreamController.Req? = null
     private var tickN = 0
@@ -91,6 +103,11 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var subsBtn: TextView
     private lateinit var subWarn: TextView
     private lateinit var nextBtn: TextView
+    /** „Прескочи интрото“ (аниме, времената са от AniSkip). */
+    private lateinit var skipBtn: TextView
+    private var skips: List<app.torrtv.data.AnimeInfo.Skip> = emptyList()
+    private var skipAsked = false
+    private var skipShown: app.torrtv.data.AnimeInfo.Skip? = null
     private lateinit var nextInfo: TextView
     private lateinit var seekInfo: TextView
     private lateinit var popInfo: TextView
@@ -169,6 +186,8 @@ class PlayerActivity : AppCompatActivity() {
             checkSleep()
             checkPopcorn()
             updateNext()
+            updateSkip()
+            checkAutoSync()
             handler.postDelayed(this, 1000)
         }
     }
@@ -196,6 +215,13 @@ class PlayerActivity : AppCompatActivity() {
             keepScreenOn = true
         }
         root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // Лентата за времето в цветовете на приложението: изгледаното е червено.
+        view.findViewById<androidx.media3.ui.DefaultTimeBar?>(androidx.media3.ui.R.id.exo_progress)?.apply {
+            setPlayedColor(0xFFE50914.toInt())
+            setScrubberColor(0xFFFFFFFF.toInt())
+            setBufferedColor(0x99FFFFFF.toInt())
+            setUnplayedColor(0x40FFFFFF.toInt())
+        }
         applySubStyle()
         stats = TextView(this).apply {
             setTextColor(0xFFFFFFFF.toInt())
@@ -213,10 +239,27 @@ class PlayerActivity : AppCompatActivity() {
         })
         seekInfo = overlayText(22f).apply { gravity = Gravity.CENTER }
         root.addView(seekInfo, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        skipBtn = TextView(this).apply {
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setPadding(px(30), px(14), px(30), px(14))
+            isFocusable = true
+            visibility = View.GONE
+            background = accentBg(false)
+            setTextColor(0xFFFFFFFF.toInt())
+            setOnClickListener { doSkip() }
+            setOnFocusChangeListener { v, f ->
+                v.background = accentBg(f)
+                (v as TextView).setTextColor(if (f) 0xFF080B12.toInt() else 0xFFFFFFFF.toInt())
+            }
+        }
+        root.addView(skipBtn, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+            setMargins(0, 0, px(56), px(150))
+        })
         popInfo = overlayText(24f).apply { gravity = Gravity.CENTER }
         root.addView(popInfo, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         phoneInfo = TextView(this).apply {
-            setTextColor(0xFFE9B44C.toInt())
+            setTextColor(0xFFF2C14E.toInt())
             setBackgroundColor(0x99000000.toInt())
             textSize = 12f
             setPadding(px(24), px(8), px(24), px(8))
@@ -237,7 +280,8 @@ class PlayerActivity : AppCompatActivity() {
             .setTargetBufferBytes(48 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
-        val renderers = DefaultRenderersFactory(this)
+        // С включено „Наместване по говора“ звукът минава през „ухо“, което само мери кога се говори.
+        val renderers = (if (Graph.prefs.subAutoSync) SpeechTap.Renderers(this, speech) else DefaultRenderersFactory(this))
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
             .setEnableDecoderFallback(true)
         val builder = ExoPlayer.Builder(this, renderers).setLoadControl(load)
@@ -443,7 +487,8 @@ class PlayerActivity : AppCompatActivity() {
             errorShown = false
             return
         }
-        WebPlay.pending = WebPlay.Pending(p.sources, i, p.req, stayOnSite = true)
+        val at = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+        WebPlay.pending = WebPlay.Pending(p.sources, i, p.req.copy(resumeMs = if (at > 10_000) at else p.req.resumeMs), stayOnSite = true)
         AppLog.d("player", "отварям пак сайта: ${p.sources[i].host}")
         startActivity(Intent(this, WebSourceActivity::class.java))
         finish()
@@ -545,6 +590,62 @@ class PlayerActivity : AppCompatActivity() {
 
     // ---- Следващ епизод ----
 
+    /**
+     * Аниме: щом се знае дължината на видеото, се питат времената на интрото и края; докато тече такова парче,
+     * вдясно долу стои бутон (с фокус, когато контролите са скрити - OK го натиска).
+     */
+    private fun updateSkip() {
+        val p = player ?: return
+        if (!skipAsked) {
+            val r = req
+            val m = r?.media
+            if (m == null || r.season == null || r.episode == null || !Graph.anime.knows(m)) {
+                skipAsked = true
+                return
+            }
+            if (p.duration == C.TIME_UNSET || p.duration <= 0) return
+            skipAsked = true
+            val len = (p.duration / 1000).toInt()
+            Graph.scope.launch {
+                val t = Graph.anime.target(m, null, r.season, r.episode) ?: return@launch
+                val list = Graph.anime.skips(t, len)
+                if (!isDestroyed) skips = list
+            }
+            return
+        }
+        if (skips.isEmpty()) return
+        val pos = p.currentPosition
+        val s = skips.firstOrNull { pos >= it.startMs && pos < it.endMs - 1_500 }
+        if (s == skipShown) return
+        skipShown = s
+        if (s == null) {
+            if (skipBtn.hasFocus()) view.requestFocus()
+            skipBtn.visibility = View.GONE
+        } else {
+            skipBtn.text = app.torrtv.data.AnimeInfo.skipLabel(s.type, endsEpisode(s))
+            skipBtn.visibility = View.VISIBLE
+            if (!view.isControllerFullyVisible) skipBtn.requestFocus()
+        }
+    }
+
+    /** Краят на епизода и има следващ: бутонът направо го пуска. */
+    private fun endsEpisode(s: app.torrtv.data.AnimeInfo.Skip): Boolean {
+        val d = player?.duration ?: return false
+        return (s.type == "ed" || s.type == "mixed-ed") && req?.next != null && d > 0 && s.endMs >= d - 20_000
+    }
+
+    private fun doSkip() {
+        val s = skipShown ?: return
+        if (endsEpisode(s)) {
+            goNext()
+            return
+        }
+        player?.seekTo(s.endMs)
+        skipShown = null
+        skipBtn.visibility = View.GONE
+        view.requestFocus()
+    }
+
     /** Пуска следващия епизод и затваря плеъра; потокът не се затваря, а се сменя (виж StreamController.playNext). */
     private fun goNext() {
         if (nextStarted) return
@@ -617,9 +718,15 @@ class PlayerActivity : AppCompatActivity() {
 
     // ---- Синхрон на субтитрите ----
 
+    /** Червеният бутон („Прескочи интрото“): на фокус е бял, като останалите. */
+    private fun accentBg(focused: Boolean) = GradientDrawable().apply {
+        cornerRadius = px(60).toFloat()
+        setColor(if (focused) 0xFFFFFFFF.toInt() else 0xFFE50914.toInt())
+    }
+
     private fun pillBg(focused: Boolean) = GradientDrawable().apply {
         cornerRadius = px(60).toFloat()
-        setColor(if (focused) 0xFFFFFFFF.toInt() else 0xB3101521.toInt())
+        setColor(if (focused) 0xFFFFFFFF.toInt() else 0xB314161D.toInt())
     }
 
     private fun pill(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
@@ -703,7 +810,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         syncValue = TextView(this).apply {
             textSize = 14f
-            setTextColor(0xFFE9B44C.toInt())
+            setTextColor(0xFFF2C14E.toInt())
             setPadding(px(24), 0, px(24), 0)
         }
         row.addView(title)
@@ -837,6 +944,8 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun changeOffset(delta: Long) {
+        // Наместено ръчно: наместването по говора спира за този субтитър.
+        auto.off = true
         offsetMs = (offsetMs + delta).coerceIn(-LineSync.MAX_OFFSET_MS, LineSync.MAX_OFFSET_MS)
         showOffset()
         // Няколко натискания подред се събират в едно презареждане.
@@ -887,6 +996,7 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle("Коя реплика чу току-що?")
             .setSingleChoiceItems(items, found.nearest) { d, which ->
                 d.dismiss()
+                auto.off = true
                 offsetMs = LineSync.newOffset(found.cues[which], pos)
                 showOffset()
                 handler.removeCallbacks(applyOffset)
@@ -896,6 +1006,54 @@ class PlayerActivity : AppCompatActivity() {
             .setNegativeButton("Затвори") { _, _ -> player?.playWhenReady = wasPlaying }
             .setOnCancelListener { player?.playWhenReady = wasPlaying }
             .show()
+    }
+
+    /**
+     * Наместване по говора: на всеки 30 с (след като е наместено - на 2 мин) сравнява кога се говори в последните
+     * 8 минути с репликите на избрания субтитър. Смята на заден план; мести само при ясно и потвърдено съвпадение.
+     */
+    private fun checkAutoSync() {
+        if (!Graph.prefs.subAutoSync || autoBusy) return
+        val p = player ?: return
+        if (!p.isPlaying) return
+        val sub = selectedSub() ?: return
+        if (sub.uid != autoUid) {
+            autoUid = sub.uid
+            auto = AutoSync()
+            autoAt = 0L
+        }
+        if (auto.off) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now < autoAt) return
+        autoAt = now + if (auto.settled) 120_000L else 30_000L
+        val pos = p.currentPosition
+        val from = (pos - 8 * 60_000L).coerceAtLeast(0L)
+        val off = offsetMs
+        val uid = sub.uid
+        val state = auto
+        autoBusy = true
+        thread(isDaemon = true, priority = Thread.MIN_PRIORITY) {
+            val est = try {
+                val cues = autoCues?.takeIf { it.first == uid }?.second
+                    ?: SubShift.cues(sub.file.readText(), sub.file.extension).map { it.startMs to it.endMs }.also { autoCues = uid to it }
+                SpeechSync.estimate(speech.snapshot(from, pos), from, cues.map { (s, e) -> s + off to e + off })
+            } catch (e: Throwable) {
+                null
+            }
+            runOnUiThread {
+                autoBusy = false
+                // Докато се е смятало, субтитрите са сменени или наместени ръчно - оценката вече не важи.
+                if (isFinishing || isDestroyed || state !== auto || off != offsetMs || uid != autoUid) return@runOnUiThread
+                val d = state.next(est?.shiftMs)
+                if (est != null) AppLog.d("subs", "по говора: ${est.shiftMs} ms, z=${"%.1f".format(est.z)}, ${est.cues} реплики, ${est.seconds} с")
+                if (d == 0L) return@runOnUiThread
+                offsetMs = (offsetMs + d).coerceIn(-LineSync.MAX_OFFSET_MS, LineSync.MAX_OFFSET_MS)
+                showOffset()
+                handler.removeCallbacks(applyOffset)
+                applyOffsetNow()
+                Toast.makeText(this, String.format("Субтитрите са наместени по говора: %+.1f с", d / 1000.0), Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     // ---- Избор на субтитър и проверка по дължина ----

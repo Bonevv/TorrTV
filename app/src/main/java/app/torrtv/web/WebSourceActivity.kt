@@ -39,6 +39,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.torrtv.core.AppLog
 import app.torrtv.state.Graph
+import app.torrtv.state.Library
 import java.io.ByteArrayInputStream
 import kotlin.concurrent.thread
 
@@ -113,6 +114,10 @@ class WebSourceActivity : AppCompatActivity() {
     private var subChecks = 0
     private var subWaits = 0
     private var netScript: androidx.webkit.ScriptHandler? = null
+    /** Скриптът, който пази мястото на гледане в плеъра на сайта и продължава оттам (виж [POS_JS]). */
+    private var posScript: androidx.webkit.ScriptHandler? = null
+    /** Докъде е стигнато в плеъра на сайта (мс); 0 = видеото още не е тръгнало. */
+    private var lastPosMs = 0L
     private val titleKey by lazy {
         pending?.req?.media?.let { WebHealth.titleKey(it.type == app.torrtv.data.MediaType.TV, it.id) }
     }
@@ -288,6 +293,7 @@ class WebSourceActivity : AppCompatActivity() {
     private fun load() {
         val w = web ?: return
         val src = sources[idx]
+        updatePosScript()
         playerReady = false
         discoveringCatalog = src.discoveryPage.isNotBlank()
         w.settings.loadsImagesAutomatically = !discoveringCatalog
@@ -445,6 +451,7 @@ class WebSourceActivity : AppCompatActivity() {
             if (url == null || !url.startsWith("http")) return
             view.evaluateJavascript(WebSubtitleProvider.probeScript, null)
             if (playerOnly) view.evaluateJavascript("window.__torrtvPlayerOnly=true;window.__torrtvOriginalPlayer="+originalPlayer+";" + playerScript, null)
+            if (posScript == null) view.evaluateJavascript(posJs(), null)
             pageDone = true
             ui.removeCallbacks(loadTimeout)
             updateBar("готово · блокирани реклами: $blockedCount")
@@ -505,6 +512,10 @@ class WebSourceActivity : AppCompatActivity() {
             }
             if (text.startsWith("TORRTV_PLAYING:")) {
                 onPagePlaying()
+                return true
+            }
+            if (text.startsWith("TORRTV_POS:")) {
+                onPagePosition(text.removePrefix("TORRTV_POS:"))
                 return true
             }
             // Грешките на страницата (счупен плеър, стар браузър): първите няколко отиват в дневника.
@@ -648,6 +659,46 @@ class WebSourceActivity : AppCompatActivity() {
             else -> return
         }
         offer(Cap(url, headersFor(url, j.optString("page")), kind))
+    }
+
+    /** Скриптът за мястото: от къде да продължи (сек) и колко най-малко трябва да е дълго видеото, за да не е реклама. */
+    private fun posJs(): String {
+        val r = pending?.req
+        val from = maxOf(lastPosMs, r?.resumeMs ?: 0L) / 1000
+        val min = maxOf(240, (r?.runtimeMin ?: 0) * 30)
+        return "window.__torrtvResume=$from;window.__torrtvMinDur=$min;$POS_JS"
+    }
+
+    /** Слага наново скрипта за мястото (при всеки сайт): продължава от последното място, не от първото. */
+    private fun updatePosScript() {
+        val w = web ?: return
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        try {
+            posScript?.remove()
+            posScript = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, posJs(), setOf("*"))
+        } catch (e: Exception) {
+            AppLog.w("web", "скриптът за мястото не се сложи", e)
+            posScript = null
+        }
+    }
+
+    /** Съобщение от плеъра на сайта: докъде е стигнато (за „Продължи гледане“) или че е продължил от запазеното място. */
+    private fun onPagePosition(json: String) {
+        val p = pending ?: return
+        if (handedOff) return
+        try {
+            val j = org.json.JSONObject(json)
+            if (j.has("seek")) {
+                showBanner("Продължава от " + Library.fmt(j.optLong("seek") * 1000), 3500)
+                return
+            }
+            val pos = (j.optDouble("t", 0.0) * 1000).toLong()
+            val dur = (j.optDouble("d", 0.0) * 1000).toLong()
+            if (pos <= 0 || dur <= 0) return
+            lastPosMs = pos
+            Library.saveProgress(p.req.copy(webOrigin = WebSources.point(sources[idx])), pos, dur)
+        } catch (_: Exception) {
+        }
     }
 
     /** Видеото тръгна в самата страница: сайтът работи (за подредбата). */
@@ -857,7 +908,10 @@ class WebSourceActivity : AppCompatActivity() {
         val captions = siteSubtitles.values.sortedBy { if (it.lang == "bg") 0 else 1 }
         val req = p.req.copy(
             allSubs = (captions + p.req.allSubs).distinctBy { it.uid },
-            subs = if (Graph.prefs.subAuto) SiteSubs.pick(captions, p.req.subs) else p.req.subs
+            subs = if (Graph.prefs.subAuto) SiteSubs.pick(captions, p.req.subs) else p.req.subs,
+            // „Продължи гледане“: вграденият плеър тръгва оттам, докъдето се е стигнало (и в страницата).
+            resumeMs = maxOf(lastPosMs, p.req.resumeMs),
+            webOrigin = WebSources.point(sources[idx])
         )
         Graph.stream.playWeb(c.url, headers, req, sources[idx].host, StreamCheck.mime(c.kind))
         finish()
@@ -1057,6 +1111,7 @@ class WebSourceActivity : AppCompatActivity() {
         val w = web
         web = null
         netScript = null
+        posScript = null
         if (w != null) {
             try {
                 w.stopLoading()
@@ -1077,6 +1132,25 @@ class WebSourceActivity : AppCompatActivity() {
     companion object {
         private const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+        /**
+         * Мястото на гледане в плеъра на сайта: на 10 секунди (и при пауза и край) казва докъде е стигнато; веднъж,
+         * щом видеото е готово, го премества на запазеното място. Рекламите (кратки видеа) не се броят.
+         */
+        private const val POS_JS = "(function(){if(window.__torrtvPos)return;window.__torrtvPos=true;" +
+            "var R=window.__torrtvResume||0,MIN=window.__torrtvMinDur||240,last=0;" +
+            "function ok(v){return v&&v.tagName==='VIDEO'&&isFinite(v.duration)&&v.duration>=MIN;}" +
+            "function send(v){try{console.info('TORRTV_POS:'+JSON.stringify({t:v.currentTime,d:v.duration}));}catch(e){}}" +
+            "function main(){var b=null;document.querySelectorAll('video').forEach(function(v){if(ok(v)&&(!b||v.duration>b.duration))b=v;});return b;}" +
+            "function tick(){var v=main();if(!v)return;var k=v.__torrtvTries||0;" +
+            // Някои плеъри връщат видеото в началото, докато се зареждат: до 4 опита, докато мястото се задържи.
+            "if(R>30&&!v.__torrtvDone&&v.readyState>=1){if(v.currentTime>=R-30){v.__torrtvDone=true;" +
+            "if(k)console.info('TORRTV_POS:'+JSON.stringify({seek:R}));}" +
+            "else if(k<4){v.__torrtvTries=k+1;try{v.currentTime=Math.max(0,R-5);}catch(e){}}else v.__torrtvDone=true;}" +
+            "var n=Date.now();if(!v.paused&&(R<=30||v.__torrtvDone)&&n-last>=10000){last=n;send(v);}}" +
+            "setInterval(tick,2000);" +
+            "['pause','ended'].forEach(function(k){document.addEventListener(k,function(e){if(ok(e.target))send(e.target);},true);});" +
+            "})();"
 
         // Пуска или спира първото видео в страницата.
         private const val TOGGLE_JS =

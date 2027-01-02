@@ -10,6 +10,7 @@ import app.torrtv.core.Prefs
 object WebSources {
 
     // Взети от проекта tvsites. Videasy е махнат: затвори на 15.09.2026.
+    // От VidRock нататък: живите плеъри от списъка на Cineshine (проверени на 02.01.2027).
     val defaultMovie = listOf(
         "https://vidsrc.sh/embed/movie/{tmdb}",
         "https://vidcore.org/embed/movie/{tmdb}",
@@ -28,7 +29,20 @@ object WebSources {
         "https://primesrc.me/embed/movie?tmdb={tmdb}",
         "https://autoembed.me/movie/tmdb/{tmdb}",
         "https://player.embedheaven.st/movie/{tmdb}",
-        "https://streamdata.vaplayer.ru/api.php?tmdb={tmdb}&type=movie"
+        "https://streamdata.vaplayer.ru/api.php?tmdb={tmdb}&type=movie",
+        "https://vidrock.to/movie/{tmdb}",
+        "https://vidstuck.cc/embed/movie/{tmdb}",
+        "https://player.vidzee.wtf/embed/movie/{tmdb}",
+        "https://vaplayer.ru/embed/movie/{tmdb}",
+        "https://vidlux.site/embed/movie/{tmdb}",
+        "https://vidfast.vc/movie/{tmdb}",
+        "https://vixsrc.to/movie/{tmdb}",
+        "https://vidnest.org/movie/{tmdb}",
+        "https://vidapi.site/embed/movie/{tmdb}",
+        "https://mapple.fun/watch/movie/{tmdb}",
+        "https://e.pee.st/movie/{tmdb}",
+        "https://multiembed.mov/?video_id={tmdb}&tmdb=1",
+        "https://www.viduki.net/1/movie/{tmdb}"
     )
 
     val defaultTv = listOf(
@@ -49,7 +63,20 @@ object WebSources {
         "https://primesrc.me/embed/tv?tmdb={tmdb}&season={season}&episode={episode}",
         "https://autoembed.me/tv/tmdb/{tmdb}-{season}-{episode}",
         "https://player.embedheaven.st/tv/{tmdb}/{season}/{episode}",
-        "https://streamdata.vaplayer.ru/api.php?tmdb={tmdb}&type=tv&season={season}&episode={episode}"
+        "https://streamdata.vaplayer.ru/api.php?tmdb={tmdb}&type=tv&season={season}&episode={episode}",
+        "https://vidrock.to/tv/{tmdb}/{season}/{episode}",
+        "https://vidstuck.cc/embed/tv/{tmdb}/{season}/{episode}",
+        "https://player.vidzee.wtf/embed/tv/{tmdb}/{season}/{episode}",
+        "https://vaplayer.ru/embed/tv/{tmdb}/{season}/{episode}",
+        "https://vidlux.site/embed/tv/{tmdb}/{season}/{episode}",
+        "https://vidfast.vc/tv/{tmdb}/{season}/{episode}",
+        "https://vixsrc.to/tv/{tmdb}/{season}/{episode}",
+        "https://vidnest.org/tv/{tmdb}/{season}/{episode}",
+        "https://vidapi.site/embed/tv/{tmdb}/{season}/{episode}",
+        "https://mapple.fun/watch/tv/{tmdb}-{season}-{episode}",
+        "https://e.pee.st/tv/{tmdb}/{season}/{episode}",
+        "https://multiembed.mov/?video_id={tmdb}&tmdb=1&s={season}&e={episode}",
+        "https://www.viduki.net/1/tv/{tmdb}/{season}/{episode}"
     )
 
     /** Един ред - един шаблон; празните редове и коментарите (#) се прескачат. */
@@ -94,6 +121,20 @@ object WebSources {
         }
         return WebHealth.ordered(out.distinctBy { it.url }, WebHealth.titleKey(tv, tmdb))
     }
+
+    /** Къде се гледа - за „Продължи гледане“ (виж [app.torrtv.data.WebPoint]). */
+    fun point(s: Source): app.torrtv.data.WebPoint {
+        val lookup = s.direct || s.playerOnly || s.originalPlayer || s.discoveryPage.isNotBlank() || s.bgAudio ||
+            s.headers.isNotEmpty() || s.release.isNotBlank() || s.url.isBlank()
+        return app.torrtv.data.WebPoint(s.host, if (lookup) s.discoveryPage.ifBlank { s.url } else s.url, s.player, lookup, s.playerOnly, s.originalPlayer)
+    }
+
+    /** Същото място ли е: същата страница, а при сайтовете с нови адреси - същият сайт и плеър. */
+    fun matches(w: app.torrtv.data.WebPoint, s: Source): Boolean =
+        if (!w.lookup) s.url == w.page else s.host == w.host && s.player == w.player && s.originalPlayer == w.originalPlayer
+
+    /** Страницата наново (само когато адресът не изтича). */
+    fun source(w: app.torrtv.data.WebPoint): Source? = if (w.lookup || w.page.isBlank()) null else Source(w.host, w.page)
 
     fun hostOf(url: String): String =
         try {

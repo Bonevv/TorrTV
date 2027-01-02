@@ -7,7 +7,7 @@ import app.torrtv.web.catalog.MovieSources
 import kotlinx.coroutines.withTimeout
 
 /** Source availability drives this list; TMDB enriches cards when an exact match is available. */
-internal fun bgCatalogue(type:MediaType?,genre:Int?,year:Int?,anime:Boolean,provider:String?,sort:Int,query:String="",audioOnly:Boolean=true,source:String?=null):Paged<Media> {
+internal fun bgCatalogue(type:MediaType?,genre:Int?,year:Int?,anime:Boolean,provider:String?,sort:Int,query:String="",audioOnly:Boolean=true,source:String?=null,time:TimeBudget.Option?=null):Paged<Media> {
     val index=Graph.bgWeb
     val catalogs:List<MediaType?> = if(type!=null || query.isNotBlank())listOf(type) else listOf(MediaType.MOVIE,MediaType.TV)
     val q=BgWebIndex.normalize(query)
@@ -35,7 +35,10 @@ internal fun bgCatalogue(type:MediaType?,genre:Int?,year:Int?,anime:Boolean,prov
         hasMore={!catalogueReady || catalogs.any{index.hasMore(it,query,audioOnly,source)}},
         resolve={e->withTimeout(12_000){
             val m=index.catalogueCard(e,audioOnly){Graph.tmdb.webMedia(it)}
-            if(m!=null && provider!=null && (m.web!=null || !Graph.tmdb.availableOn(m,provider)))null else m
+            if(m!=null && provider!=null && (m.web!=null || !Graph.tmdb.availableOn(m,provider)))null
+            // „Колко време имаш?“: дължината идва от TMDB; заглавие без TMDB няма известна дължина и не се показва.
+            else if(m!=null && time!=null && (m.web!=null || !Graph.tmdb.lengthOf(m).let{(min,mini)->TimeBudget.fits(time,min,mini)}))null
+            else m
         }},
         accept={m->(type==null || m.type==type) && (genre==null || genre in m.genreIds) &&
             (year==null || m.year==year.toString()) && (!anime || m.originalLanguage=="ja" && 16 in m.genreIds)},

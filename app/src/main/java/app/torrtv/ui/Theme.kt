@@ -24,26 +24,35 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object C {
-    // Тъмна "кино" гама със златист акцент. Всичко в интерфейса се оцветява от тук.
-    val bg = Color(0xFF07090E)
-    val bg2 = Color(0xFF0E121A)
-    val card = Color(0xFF141A26)
-    val cardHi = Color(0xFF242E44)
-    val text = Color(0xFFF4F1EA)
-    val dim = Color(0xFF9AA3B6)
-    val accent = Color(0xFFE9B44C)
-    val accent2 = Color(0xFFF2D58F)
-    val onAccent = Color(0xFF1A1305)
-    val gold = Color(0xFFFFC857)
-    val green = Color(0xFF3DDC84)
+    // Тъмна „кино“ гама с червен акцент (новият дизайн). Всичко в интерфейса се оцветява от тук.
+    val bg = Color(0xFF08090D)
+    val bg2 = Color(0xFF101218)
+    val card = Color(0xFF14161D)
+    val cardHi = Color(0xFF262A35)
+    val text = Color(0xFFF5F6F8)
+    val dim = Color(0xFFA3A8B4)
+    /** Вторичният текст (мета редовете) - между [text] и [dim]. */
+    val soft = Color(0xFFC9CDD6)
+    val accent = Color(0xFFE50914)
+    val accent2 = Color(0xFFFF4D55)
+    val onAccent = Color(0xFFFFFFFF)
+    val gold = Color(0xFFF2C14E)
+    val green = Color(0xFF3BD27A)
     val amber = Color(0xFFFFB020)
     val red = Color(0xFFFF5C6C)
-    val ring = Color(0xFFF2D58F)
-    val line = Color(0x1FFFFFFF)
-    val grad: Brush = Brush.horizontalGradient(listOf(Color(0xFFF6CB6B), Color(0xFFD9962B)))
-    val flat: Brush = Brush.horizontalGradient(listOf(card, card))
+    /** Рамката на избраното: бяла, за да се вижда добре от дивана. */
+    val ring = Color(0xFFFFFFFF)
+    val line = Color(0x14FFFFFF)
+    /** Вторичните бутони: леко светъл фон с тънка рамка. */
+    val ghost = Color(0x14FFFFFF)
+    val ghostLine = Color(0x24FFFFFF)
+    val grad: Brush = Brush.horizontalGradient(listOf(Color(0xFFE50914), Color(0xFFC40812)))
+    val flat: Brush = Brush.horizontalGradient(listOf(ghost, ghost))
     val white: Brush = Brush.horizontalGradient(listOf(text, text))
 }
+
+/** Заглавията (големи, тесни, с главни букви) - системният тесен шрифт, без файлове в приложението. */
+val TitleFont = androidx.compose.ui.text.font.FontFamily(android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD))
 
 /** Лек режим: изключва анимациите и ползва по-малки картинки. Състояние, за да се прилага веднага. */
 object Look {

@@ -15,6 +15,7 @@ import app.torrtv.data.Media
 import app.torrtv.data.MediaType
 import app.torrtv.data.Page
 import app.torrtv.data.Tmdb
+import app.torrtv.data.TimeBudget
 import app.torrtv.data.subs.Fit
 import app.torrtv.data.subs.Langs
 import app.torrtv.data.subs.SubRank
@@ -130,6 +131,8 @@ class HomeState {
     val continueListState=LazyListState()
     val favoriteListState=LazyListState()
     var heroTarget by mutableStateOf<Media?>(null)
+    /** Фокусът е слаган на „Гледай“ в банера (само веднъж - после се помни мястото в редовете). */
+    var heroFocused = false
     var focusKey: String? = null
     var update by mutableStateOf<Updater.Release?>(null)
 
@@ -197,6 +200,11 @@ object PlatformCatalog {
 }
 
 class BrowseState(initialType: MediaType, val forceAnime: Boolean = false) {
+    companion object {
+        /** Подредба „Излиза сега“ - само в раздел „Аниме“, при сериалите. */
+        const val AIRING = 3
+    }
+
     var type by mutableStateOf(initialType)
     var genre by mutableStateOf<Int?>(null)
     var sort by mutableStateOf(0) // 0 популярни, 1 най-нови, 2 най-високо оценени
@@ -206,6 +214,10 @@ class BrowseState(initialType: MediaType, val forceAnime: Boolean = false) {
         private set
     var bgOnly by mutableStateOf(false)
         private set
+    /** „Колко време имаш?“ - ключ от [TimeBudget]; null - без значение. */
+    var time by mutableStateOf<String?>(null)
+        private set
+    val timeOption: TimeBudget.Option? get() = TimeBudget.find(type, time)
     var paged by mutableStateOf(make())
     val gridState = LazyGridState()
     var focusKey: String? = null
@@ -216,9 +228,10 @@ class BrowseState(initialType: MediaType, val forceAnime: Boolean = false) {
         val pv = provider
         val selectedGenre = genre; val selectedAnime = anime; val selectedYear = year; val onlyBg = bgOnly
         val order = sort
+        val selectedTime = TimeBudget.find(mediaType, time)
         if(pv?.startsWith("web:")==true)return bgCatalogue(mediaType,selectedGenre,selectedYear,selectedAnime,null,order,
-            audioOnly=onlyBg,source=pv.substringAfter(':').takeUnless{it=="*"})
-        if(onlyBg)return bgCatalogue(mediaType,selectedGenre,selectedYear,selectedAnime,pv,order)
+            audioOnly=onlyBg,source=pv.substringAfter(':').takeUnless{it=="*"},time=selectedTime)
+        if(onlyBg)return bgCatalogue(mediaType,selectedGenre,selectedYear,selectedAnime,pv,order,time=selectedTime)
         return Paged(200, { requested ->
             if (onlyBg) Graph.bgWeb.refresh(type = mediaType)
             var page = requested
@@ -228,8 +241,11 @@ class BrowseState(initialType: MediaType, val forceAnime: Boolean = false) {
             do {
                 // Explicit filters must not silently discard matching titles with few votes.
                 val sortBy = when (order) { 1 -> if (movie) "primary_release_date.desc" else "first_air_date.desc"; 2 -> "vote_average.desc"; else -> "popularity.desc" }
-                val votes = if (selectedYear != null || onlyBg) 0 else when (order) { 1 -> if (pv != null) 10 else 40; 2 -> if (pv != null) 150 else if (selectedAnime) 250 else 600; else -> if (pv != null) 20 else 60 }
-                val result = Graph.tmdb.discover(mediaType, selectedGenre, page, sortBy, votes, 0.0, selectedAnime, null, pv, selectedYear)
+                // „Излиза сега“ (само аниме сериали): епизод тази или следващата седмица; броят гласове не е важен.
+                val airingNow = order == AIRING && !movie
+                if (airingNow && page == requested) Graph.scope.launch { Graph.anime.loadAiring() }
+                val votes = if (selectedYear != null || onlyBg || airingNow) 0 else if (selectedTime != null) 20 else when (order) { 1 -> if (pv != null) 10 else 40; 2 -> if (pv != null) 150 else if (selectedAnime) 250 else 600; else -> if (pv != null) 20 else 60 }
+                val result = Graph.tmdb.discover(mediaType, selectedGenre, page, sortBy, votes, 0.0, selectedAnime, null, pv, selectedYear, selectedTime, airingNow)
                 total = result.totalPages
                 found.addAll(if (onlyBg) result.items.filter { Graph.bgWeb.has(it) } else result.items)
                 if (!onlyBg || found.size >= 20 || page >= total || ++rounds >= 4) break
@@ -240,12 +256,13 @@ class BrowseState(initialType: MediaType, val forceAnime: Boolean = false) {
     }
 
     fun chooseYear(value: Int?) { year = value; paged = make() }
+    fun chooseTime(value: String?) { time = value; paged = make() }
     fun chooseBgOnly(value: Boolean) {
         bgOnly = value
         paged = make()
     }
     fun clearFilters() {
-        year = null; bgOnly = false
+        year = null; bgOnly = false; time = null
         paged = make()
     }
 
@@ -260,6 +277,8 @@ class BrowseState(initialType: MediaType, val forceAnime: Boolean = false) {
         if (t == type) return
         type = t
         genre = null
+        time = null // при филмите и сериалите възможностите са различни
+        if (sort == AIRING && t == MediaType.MOVIE) sort = 0
         paged = make()
     }
 
@@ -511,7 +530,9 @@ class DiceState {
  */
 class DetailState(val type: MediaType, val id: Int, private val deferTorrents: Boolean = false, private val sourceMedia:Media?=null) {
     val sourceOnly:Boolean get()=sourceMedia?.web!=null
-    var selectedPane by mutableStateOf(if(sourceOnly)"web" else if(type==MediaType.TV)"eps" else "tor")
+    var selectedPane by mutableStateOf(if(sourceOnly)"bg" else if(type==MediaType.TV)"eps" else "tor")
+    /** „Гледай“ от менюто на Любими: щом торентите се намерят, се пуска най-подходящият. */
+    var autoPlay = false
     val recommendationListState=LazyListState()
     var recommendationFocusKey:String?=null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -632,6 +653,7 @@ class DetailState(val type: MediaType, val id: Int, private val deferTorrents: B
                     app.torrtv.web.WebCatalogueMedia.detail(m,Graph.bgWeb.sourceEntry(m))
                 }else Graph.tmdb.detail(type, id)
                 detail = d
+                if (d.isAnime) Graph.anime.remember(d)
                 if (type == MediaType.TV) {
                     season = d.seasons.firstOrNull()?.number ?: if(sourceOnly)-1 else 1
                     if(sourceOnly)episode=0
@@ -903,12 +925,19 @@ class DetailState(val type: MediaType, val id: Int, private val deferTorrents: B
         return req
     }
 
+    /**
+     * „Продължи гледане“ от уеб сайт: докато е избран същият епизод, следващото отваряне на сайт тръгва оттам
+     * (и когато същият сайт не отговори и се избере друг). „От началото“ го маха.
+     */
+    var webResume: Library.Progress? = null
+
     /** Заявка за гледане от уеб сайт: без торент; субтитрите се избират сами (най-подходящ за всеки от двата езика). */
     fun webRequest(): StreamController.Req {
         // Потоците от сайтове най-често са WEB-DL / WEBRip - субтитрите за такова издание са първи.
         val ranked = rankedByHint("WEB-DL")
         val subs = if (Graph.prefs.subAuto) ranked.distinctBy { it.lang }.take(2) else emptyList()
-        val req=buildReq(null, "", subs, "builtin", 0L, ranked, null)
+        val from = webResume?.takeIf { type == MediaType.MOVIE || it.season == season && it.episode == episode }?.posMs ?: 0L
+        val req=buildReq(null, "", subs, "builtin", from, ranked, null)
         pauseBackground()
         return req
     }

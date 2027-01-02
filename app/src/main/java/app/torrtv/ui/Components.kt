@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,7 +60,11 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-/** Основният градивен елемент за управление с дистанционно: фокус = уголемяване + рамка. */
+/**
+ * Основният градивен елемент за управление с дистанционно: фокус = уголемяване + рамка. С [onLongClick] задържането
+ * на OK прави друго (например меню).
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun Focusable(
     onClick: () -> Unit,
@@ -70,6 +75,7 @@ fun Focusable(
     onFocus: () -> Unit = {},
     focusRequester: FocusRequester? = null,
     glow: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.(Boolean) -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -77,7 +83,7 @@ fun Focusable(
     val s by animateFloatAsState(if (focused && !lite) scale else 1f, tween(if (lite) 0 else 140), label = "focusScale")
     val interaction = remember { MutableInteractionSource() }
     val base = if (focusRequester != null) modifier.focusRequester(focusRequester) else modifier
-    val ringMod = if (focused && ring) Modifier.border(if (lite) 3.d else 2.d, C.ring, shape) else Modifier
+    val ringMod = if (focused && ring) Modifier.border(3.d, if (glow) C.accent else C.ring, shape) else Modifier
     // Мека златиста светлина около избрания плакат (не в лек режим - там е излишна тежест).
     val glowMod = if (focused && ring && !lite && glow) Modifier.shadow(18.d, shape, clip = false, ambientColor = C.accent, spotColor = C.accent) else Modifier
     Box(
@@ -94,7 +100,12 @@ fun Focusable(
             .then(glowMod)
             .clip(shape)
             .then(ringMod)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .then(
+                if (onLongClick == null) Modifier.clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+                else Modifier.combinedClickable(
+                    interactionSource = interaction, indication = null, role = Role.Button, onLongClick = onLongClick, onClick = onClick
+                )
+            )
     ) { content(focused) }
 }
 
@@ -130,7 +141,7 @@ fun Chip(
                         else -> C.card
                     }
                 )
-                .then(if (!f && !selected) Modifier.border(1.d, C.line, RoundedCornerShape(50)) else Modifier)
+                .then(if (!f && !selected) Modifier.border(1.d, C.ghostLine, RoundedCornerShape(50)) else Modifier)
                 .padding(horizontal = if (compact) 11.d else 14.d, vertical = 7.d),
             contentAlignment = Alignment.Center
         ) {
@@ -152,15 +163,17 @@ fun PrimaryButton(
     focusRequester: FocusRequester? = null,
     big: Boolean = false
 ) {
-    Focusable(onClick, modifier, RoundedCornerShape(50), 1.025f, ring = false, onFocus = onFocus, focusRequester = focusRequester) { f ->
+    val shape = RoundedCornerShape(10.d)
+    Focusable(onClick, modifier, shape, 1.04f, ring = false, onFocus = onFocus, focusRequester = focusRequester) { f ->
         Box(
             Modifier
-                .background(if (f) C.white else if (primary) C.grad else C.flat)
-                .padding(horizontal = if (big) 32.d else 22.d, vertical = if (big) 14.d else 10.d),
+                .background(if (f && !primary) C.white else if (primary) C.grad else C.flat)
+                .border(if (f) 3.d else 1.d, if (f) C.ring else if (primary) Color.Transparent else C.ghostLine, shape)
+                .padding(horizontal = if (big) 30.d else 20.d, vertical = if (big) 13.d else 10.d),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text, color = if (f) C.bg else if (primary) C.onAccent else C.text, fontSize = if (big) 18.t else 14.t,
+                text, color = if (f && !primary) C.bg else if (primary) C.onAccent else C.text, fontSize = if (big) 17.t else 14.t,
                 fontWeight = FontWeight.Bold, maxLines = 1
             )
         }
@@ -222,13 +235,14 @@ fun Poster(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onFocus: () -> Unit = {},
-    focusRequester: FocusRequester? = null
+    focusRequester: FocusRequester? = null,
+    onLongClick: (() -> Unit)? = null
 ) {
     Focusable(
         onClick, modifier.width(width).height(width * 1.5f).semantics(mergeDescendants=true){
             contentDescription=listOf(media.title,media.year).filter{it.isNotBlank()}.joinToString(" · ")
         }, RoundedCornerShape(12.d), 1f,
-        onFocus = onFocus, focusRequester = focusRequester, glow = false
+        onFocus = onFocus, focusRequester = focusRequester, glow = true, onLongClick = onLongClick
     ) { f ->
         Img(Look.img(media.posterPath, "w342"), Modifier.fillMaxSize(), fade = false)
         if(media.posterPath==null)Text2(media.title,14,C.text,FontWeight.Bold,4,Modifier.align(Alignment.Center).padding(10.d))
@@ -239,7 +253,10 @@ fun Poster(
         if(progress!=null)Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.d).background(C.bg2)){
             Box(Modifier.fillMaxWidth(progress.fraction).height(3.d).background(C.accent))
         }
-        if (media.type == MediaType.TV) {
+        val airing = if (media.type == MediaType.TV) app.torrtv.data.AnimeInfo.airing[media.key] else null
+        if (airing != null) {
+            Box(Modifier.align(Alignment.TopStart).padding(5.d)) { Pill(app.torrtv.data.AnimeInfo.airingLabel(airing), Color(0xE6000000), C.green) }
+        } else if (media.type == MediaType.TV) {
             Box(Modifier.align(Alignment.TopStart).padding(5.d)) { Pill("СЕРИАЛ", Color(0xCC000000), C.accent2) }
         } else if (Library.watched.containsKey(media.key)) {
             Box(Modifier.align(Alignment.TopStart).padding(5.d)) { Pill("✓ гледан", Color(0xCC000000), C.green) }
@@ -283,10 +300,8 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, sub: String = "") 
         modifier.padding(horizontal = 36.d, vertical = 8.d),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.width(3.d).height(17.d).clip(RoundedCornerShape(2.d)).background(C.accent))
-        Spacer(Modifier.width(9.d))
         Text(
-            text, color = C.text, fontSize = 17.t, fontWeight = FontWeight.Bold,
+            text, color = C.text, fontSize = 15.t, fontWeight = FontWeight.Bold,
             letterSpacing = 0.3.sp, maxLines = 1
         )
         if (sub.isNotBlank()) {

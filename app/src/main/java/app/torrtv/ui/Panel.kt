@@ -31,12 +31,11 @@ internal fun SidePanel(
     state: LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(16.d)
     LazyColumn(
-        modifier.width(214.d).fillMaxHeight().clip(shape).background(Color(0xB30A0D14)).border(1.d, C.line, shape),
+        modifier.width(214.d).fillMaxHeight(),
         state = state,
-        contentPadding = PaddingValues(8.d),
-        verticalArrangement = Arrangement.spacedBy(2.d),
+        contentPadding = PaddingValues(top = 4.d, bottom = 12.d),
+        verticalArrangement = Arrangement.spacedBy(4.d),
         content = content
     )
 }

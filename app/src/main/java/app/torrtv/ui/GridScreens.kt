@@ -2,6 +2,7 @@ package app.torrtv.ui
 
 import app.torrtv.data.MediaType
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,10 +15,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -45,6 +49,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import app.torrtv.data.Genres
 import app.torrtv.state.PlatformCatalog
 import app.torrtv.data.Media
+import app.torrtv.data.TimeBudget
 import app.torrtv.state.BrowseState
 import app.torrtv.state.Graph
 import app.torrtv.state.Paged
@@ -132,74 +138,156 @@ fun PosterGrid(
     }
 }
 
-/** Филми, Сериали и Аниме: вляво панел с подредба и жанрове, вдясно мрежа с плакати. */
+/**
+ * Филми, Сериали и Аниме: горе жанровете (червен е избраният), под тях филтрите и подредбата, отдолу плакатите.
+ * Нагоре от първия ред плакати се стига до филтрите, а оттам до жанровете и менюто.
+ */
 @Composable
 fun BrowseScreen(st: BrowseState, onOpen: (Media) -> Unit) {
     LaunchedEffect(Unit) { if (!st.forceAnime) PlatformCatalog.ensure() }
     var yearOpen by remember { mutableStateOf(false) }
     var siteOpen by remember { mutableStateOf(false) }
+    var timeOpen by remember { mutableStateOf(false) }
+    var platformOpen by remember { mutableStateOf(false) }
+    val filtersFocus = remember { FocusRequester() }
+    if (timeOpen) PickDialog("Колко време имаш?", listOf(PickOption("any", "Без значение")) +
+        TimeBudget.forType(st.type).map { PickOption(it.key, it.label) },
+        st.time ?: "any", { st.chooseTime(it.takeUnless { k -> k == "any" }); timeOpen = false }, { timeOpen = false })
     val sites=listOf(PickOption("web:*","Всички уеб сайтове"),PickOption("web:NINE","Filmi9"),
         PickOption("web:TWO_K","Filmi2K"),PickOption("web:ZENO","ZenoPlay"),PickOption("web:ALL","VsichkiFilmi"),
         PickOption("web:FEN","FilmiFen"),PickOption("web:ZIP","FilmiZip"))
         .filter{st.type!=MediaType.TV || it.key!="web:TWO_K"}
     val webCatalogue=st.provider?.startsWith("web:")==true
-    if(siteOpen)PickDialog("Уеб сайтове",sites,st.provider?:"web:*",{st.pickProvider(it);siteOpen=false},{siteOpen=false})
+    if(siteOpen)PickDialog("Уеб сайтове",listOf(PickOption("none","Без уеб сайт (TMDB)"))+sites,st.provider?.takeIf{webCatalogue}?:"none",
+        {st.pickProvider(it.takeUnless{k->k=="none"});siteOpen=false},{siteOpen=false})
+    if(platformOpen)PickDialog("Платформи",listOf(PickOption("all","Всички платформи"))+PlatformCatalog.list.map{PickOption(it.id,it.name)},
+        st.provider?.takeIf{!webCatalogue}?:"all",{st.pickProvider(it.takeUnless{k->k=="all"});platformOpen=false},{platformOpen=false})
     val bgStatus by Graph.bgWeb.status.collectAsState()
     if (yearOpen) PickDialog("Година на издаване", listOf(PickOption("all", "Всички години")) +
         (java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + 1 downTo 1900).map { PickOption(it.toString(), it.toString()) },
         st.year?.toString() ?: "all", { st.chooseYear(it.toIntOrNull()); yearOpen = false }, { yearOpen = false })
-    val sorts = listOf("Популярни", "Най-нови", "Най-високо оценени")
-    // Пролуката е малка, защото мрежата има свой отстъп (12): блясъкът на фокусирания плакат не се отрязва.
-    Row(Modifier.fillMaxSize().padding(start = 36.d, end = 36.d, bottom = 14.d), horizontalArrangement = Arrangement.spacedBy(6.d)) {
-        SidePanel {
-            item(key = "year") { SideTab("Година ▾", st.year?.toString() ?: "Всички", st.year != null) { yearOpen = true } }
-            item(key = "bg") { SideTab((if (st.bgOnly) "☑ " else "☐ ") + "БГ аудио", "", st.bgOnly) { st.chooseBgOnly(!st.bgOnly) } }
-            if (st.year != null || st.bgOnly) item(key = "clear") { SideTab("Изчисти филтрите", "", false) { st.clearFilters() } }
-            if (st.bgOnly) item(key = "bg-status") { Text2(bgStatus.ifBlank { "Само потвърдени БГ версии" }, 10, C.dim, FontWeight.Normal, 3, Modifier.padding(horizontal = 12.d)) }
-            if(webCatalogue && !st.bgOnly)item(key="web-status"){Text2(bgStatus.ifBlank{"Заглавия от избрания уеб каталог"},10,C.dim,FontWeight.Normal,3,Modifier.padding(horizontal=12.d))}
-            if(st.bgOnly && st.paged.started && !st.paged.loading && st.paged.items.isEmpty()) item(key="show-without-bg") {
-                SideTab("Покажи и без БГ аудио","",false){st.chooseBgOnly(false)}
-            }
-            panelDivider("filters")
-            if (st.forceAnime) {
-                item(key = "tm") { SideTab("Филми", "", st.type == MediaType.MOVIE) { st.changeType(MediaType.MOVIE) } }
-                item(key = "ts") { SideTab("Сериали", "", st.type == MediaType.TV) { st.changeType(MediaType.TV) } }
-                panelDivider("tdiv")
-            }
-            items(sorts.size, key = { "s$it" }) { i -> SideTab(sorts[i], "", st.sort == i) { st.apply(st.genre, i) } }
-            if (!st.forceAnime) {
-                panelDivider("pdiv")
-                item(key = "pall") { SideTab("Всички платформи", "", st.provider == null) { st.pickProvider(null) } }
-                item(key="web-sites"){SideTab("Уеб сайтове ▾",sites.firstOrNull{it.key==st.provider}?.label?:"Избери сайт",webCatalogue){siteOpen=true}}
-                items(PlatformCatalog.list, key = { "p" + it.id }) { pl -> SideTab(pl.name, "", st.provider == pl.id) { st.pickProvider(pl.id) } }
-                if (st.provider != null && !webCatalogue) item(key = "jw") { Text2("Данни: JustWatch", 10, C.dim, FontWeight.Normal, 1, Modifier.padding(start = 14.d, top = 2.d)) }
-            }
-            panelDivider("gdiv")
-            item(key = "all") { SideTab("Всички жанрове", "", st.genre == null) { st.apply(null, st.sort) } }
-            val genres = if (st.forceAnime) Genres.forAnime(st.type) else Genres.forType(st.type)
-            items(genres, key = { "g" + it.id }) { g -> SideTab(g.name, "", st.genre == g.id) { st.apply(g.id, st.sort) } }
+    val sorts = listOf("Популярни", "Най-нови", "Най-високо оценени") +
+        if (st.forceAnime && st.type == MediaType.TV) listOf("Излиза сега") else emptyList()
+    val genres = if (st.forceAnime) Genres.forAnime(st.type) else Genres.forType(st.type)
+    Column(Modifier.fillMaxSize()) {
+        // Жанрове
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 36.d, vertical = 4.d),
+            horizontalArrangement = Arrangement.spacedBy(6.d)
+        ) {
+            item(key = "all") { Chip("Всички", st.genre == null, { st.apply(null, st.sort) }) }
+            items(genres, key = { "g" + it.id }) { g -> Chip(g.name, st.genre == g.id, { st.apply(g.id, st.sort) }) }
         }
+        // Филтри и подредба
+        Row(
+            Modifier.fillMaxWidth().padding(start = 36.d, end = 36.d, top = 6.d, bottom = 8.d),
+            horizontalArrangement = Arrangement.spacedBy(7.d), verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.d),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (st.forceAnime) {
+                    Chip("Сериали", st.type == MediaType.TV, { st.changeType(MediaType.TV) })
+                    Chip("Филми", st.type == MediaType.MOVIE, { st.changeType(MediaType.MOVIE) })
+                }
+                DropBox("Година", st.year?.toString(), { yearOpen = true }, filtersFocus)
+                DropBox("Колко време имаш?", st.timeOption?.label, { timeOpen = true })
+                if (!st.forceAnime) {
+                    DropBox("Платформи", PlatformCatalog.list.firstOrNull { it.id == st.provider }?.name, { platformOpen = true })
+                    DropBox("Уеб сайтове", sites.firstOrNull { it.key == st.provider }?.label, { siteOpen = true })
+                }
+                Toggle("Само с БГ аудио", st.bgOnly) { st.chooseBgOnly(!st.bgOnly) }
+                if (st.year != null || st.bgOnly || st.time != null) DropBox("Изчисти", null, { st.clearFilters() }, arrow = false)
+            }
+            Segmented(sorts, st.sort) { st.apply(st.genre, it) }
+        }
+        val note = when {
+            st.bgOnly -> bgStatus.ifBlank { "Само потвърдени БГ версии" }
+            webCatalogue -> bgStatus.ifBlank { "Заглавия от избрания уеб каталог" }
+            st.provider != null -> "Данни за платформите: JustWatch"
+            else -> ""
+        }
+        if (note.isNotBlank()) Text2(note, 10, C.dim, FontWeight.Normal, 1, Modifier.padding(start = 36.d, bottom = 4.d))
+        if(st.bgOnly && st.paged.started && !st.paged.loading && st.paged.items.isEmpty())
+            Box(Modifier.padding(start = 36.d, bottom = 6.d)) { PrimaryButton("Покажи и без БГ аудио", { st.chooseBgOnly(false) }, primary = false) }
         PosterGrid(
             st.paged, st.gridState, { st.focusKey }, { st.focusKey = it }, onOpen,
-            Modifier.weight(1f), sidePad = 12.d, topPad = 0.d, minW = 100.d
+            Modifier.weight(1f), sidePad = 36.d, topPad = 4.d, minW = 122.d, upFocus = filtersFocus
         )
     }
 }
 
+/** Бутон с падащ избор: „Година ▾“, а при избрана стойност - „Година: 2024 ▾“ (червен). */
+@Composable
+internal fun DropBox(label: String, value: String?, onClick: () -> Unit, focusRequester: FocusRequester? = null, arrow: Boolean = true) {
+    val shape = RoundedCornerShape(9.d)
+    Focusable(onClick, Modifier, shape, 1.03f, ring = false, focusRequester = focusRequester) { f ->
+        Box(
+            Modifier.background(if (f) C.text else if (value != null) C.accent else C.card)
+                .border(1.d, if (f || value != null) androidx.compose.ui.graphics.Color.Transparent else C.ghostLine, shape)
+                .padding(horizontal = 11.d, vertical = 8.d)
+        ) {
+            Text2(
+                (if (value != null) "$label: $value" else label) + if (arrow) " ▾" else "",
+                11, if (f) C.bg else C.text, FontWeight.Medium, 1
+            )
+        }
+    }
+}
+
+/** Превключвател с надпис („Само с БГ аудио“). */
+@Composable
+internal fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(9.d)
+    Focusable(onClick, Modifier, shape, 1.03f, ring = false) { f ->
+        Row(
+            Modifier.background(if (f) C.text else C.card).border(1.d, if (f) androidx.compose.ui.graphics.Color.Transparent else C.ghostLine, shape)
+                .padding(start = 8.d, end = 11.d, top = 7.d, bottom = 7.d),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(width = 26.d, height = 15.d).background(if (on) C.accent else androidx.compose.ui.graphics.Color(0xFF3A3E49), RoundedCornerShape(50)),
+                contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart
+            ) { Box(Modifier.padding(2.d).size(11.d).background(if (on) C.onAccent else C.soft, RoundedCornerShape(50))) }
+            Spacer(Modifier.size(7.d))
+            Text2(label, 11, if (f) C.bg else C.text, FontWeight.Medium, 1)
+        }
+    }
+}
+
+/** Подредбата: няколко бутона в една рамка, избраният е светъл. */
+@Composable
+internal fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val shape = RoundedCornerShape(10.d)
+    Row(Modifier.background(C.card, shape).border(1.d, C.ghostLine, shape).padding(3.d), horizontalArrangement = Arrangement.spacedBy(2.d)) {
+        options.forEachIndexed { i, o ->
+            Focusable({ onSelect(i) }, Modifier, RoundedCornerShape(8.d), 1.03f, ring = false) { f ->
+                Box(
+                    Modifier.background(if (f) C.text else if (i == selected) androidx.compose.ui.graphics.Color(0x1FFFFFFF) else androidx.compose.ui.graphics.Color.Transparent)
+                        .padding(horizontal = 10.d, vertical = 6.d)
+                ) { Text2(o, 11, if (f) C.bg else if (i == selected) C.text else C.dim, if (i == selected) FontWeight.SemiBold else FontWeight.Medium, 1) }
+            }
+        }
+    }
+}
+
+/**
+ * Търсене: вляво полето, клавиатура на екрана (без системната), последните търсения и как се пише от телефона;
+ * вдясно резултатите. OK върху полето отваря и системната клавиатура - за тези, които я предпочитат.
+ */
 @Composable
 fun SearchScreen(st: SearchState, onOpen: (Media) -> Unit) {
     val kb = LocalSoftwareKeyboardController.current
     val inputFocus = remember { FocusRequester() }
-    // Нагоре от първия ред резултати води към филтрите, а оттам към полето (преди фокусът оставаше заключен в мрежата
-    // и до полето се стигаше само през страничния панел). Назад от резултатите връща в полето.
     val boxFocus = remember { FocusRequester() }
+    val keysFocus = remember { FocusRequester() }
     val chipsFocus = remember { FocusRequester() }
     var gridFocused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // Назад от резултатите връща на клавиатурата.
     BackHandler(enabled = gridFocused) {
         scope.launch {
             st.gridState.scrollToItem(0)
-            boxFocus.tryRequest()
+            keysFocus.tryRequest()
         }
     }
     var yearOpen by remember { mutableStateOf(false) }
@@ -209,87 +297,155 @@ fun SearchScreen(st: SearchState, onOpen: (Media) -> Unit) {
         Graph.config.start()
         onDispose { Graph.config.stop() }
     }
-    Column(Modifier.fillMaxSize()) {
-        Focusable({ inputFocus.requestFocus(); kb?.show() }, Modifier.padding(horizontal = 36.d, vertical = 8.d).fillMaxWidth(), RoundedCornerShape(14.d), 1.01f, focusRequester = boxFocus) { f ->
-            Row(
-                Modifier.fillMaxWidth().background(if (f) C.cardHi else C.card).padding(horizontal = 16.d, vertical = 12.d),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                GlyphIcon(Glyph.SEARCH, C.dim, Modifier.size(20.d))
-                Spacer(Modifier.padding(horizontal = 6.d))
-                BasicTextField(
-                    value = st.query,
-                    onValueChange = { st.onQuery(it) },
-                    singleLine = true,
-                    textStyle = TextStyle(color = C.text, fontSize = 18.t),
-                    cursorBrush = SolidColor(C.accent2),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { kb?.hide(); st.commit() }),
-                    modifier = Modifier.fillMaxWidth().focusRequesterCompat(inputFocus),
-                    decorationBox = { inner ->
-                        if (st.query.isEmpty()) Text2("Заглавие или име на актьор (OK отваря клавиатурата)", 16, C.dim, FontWeight.Normal, 1)
-                        inner()
+    if (yearOpen) PickDialog("Година на издаване", listOf(PickOption("all", "Всички години")) +
+        (java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + 1 downTo 1900).map { PickOption(it.toString(), it.toString()) },
+        st.year?.toString() ?: "all", { st.chooseYear(it.toIntOrNull()); yearOpen = false }, { yearOpen = false })
+    Row(Modifier.fillMaxSize().padding(start = 36.d, end = 36.d, top = 8.d), horizontalArrangement = Arrangement.spacedBy(24.d)) {
+        // ---- вляво: полето и клавиатурата ----
+        Column(Modifier.width(378.d).fillMaxHeight().verticalScroll(rememberScrollState())) {
+            Focusable({ inputFocus.requestFocus(); kb?.show() }, Modifier.fillMaxWidth(), RoundedCornerShape(12.d), 1.01f, ring = false, focusRequester = boxFocus) { f ->
+                Row(
+                    Modifier.fillMaxWidth().background(C.card).border(if (f) 2.d else 1.d, if (f) C.ring else C.ghostLine, RoundedCornerShape(12.d))
+                        .padding(start = 14.d, end = 8.d, top = 9.d, bottom = 9.d),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlyphIcon(Glyph.SEARCH, C.dim, Modifier.size(18.d))
+                    Spacer(Modifier.width(10.d))
+                    BasicTextField(
+                        value = st.query,
+                        onValueChange = { st.onQuery(it) },
+                        singleLine = true,
+                        textStyle = TextStyle(color = C.text, fontSize = 16.t),
+                        cursorBrush = SolidColor(C.accent2),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { kb?.hide(); st.commit() }),
+                        modifier = Modifier.weight(1f).focusRequesterCompat(inputFocus),
+                        decorationBox = { inner ->
+                            if (st.query.isEmpty()) Text2(if (st.actorMode) "Име на актьор" else "Заглавие или актьор", 14, C.dim, FontWeight.Normal, 1)
+                            inner()
+                        }
+                    )
+                    Box(Modifier.size(28.d).background(if (st.query.isEmpty()) Color.Transparent else C.ghost, RoundedCornerShape(50)), contentAlignment = Alignment.Center) {
+                        if (st.query.isNotEmpty()) Text2("✕", 12, C.soft, FontWeight.Bold, 1)
                     }
+                }
+            }
+            Spacer(Modifier.height(10.d))
+            ScreenKeyboard(
+                keysFocus,
+                onKey = { st.onQuery(st.query + it) },
+                onBackspace = { st.onQuery(st.query.dropLast(1)) },
+                onClear = { st.onQuery("") },
+                onSearch = { st.commit() }
+            )
+            Spacer(Modifier.height(12.d))
+            PhoneSearchHint()
+            if (st.recent.isNotEmpty()) {
+                Spacer(Modifier.height(12.d))
+                Text2("Последни търсения", 11, C.dim, FontWeight.Bold, 1)
+                Spacer(Modifier.height(6.d))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.d)) {
+                    items(st.recent.toList(), key = { it }) { s -> Chip(s, false, { st.pick(s) }, compact = true) }
+                    item(key = "\u0001clear") { Chip("Изчисти", false, { st.clearRecent() }, compact = true) }
+                }
+            }
+            Spacer(Modifier.height(16.d))
+        }
+
+        // ---- вдясно: резултатите ----
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            val q = st.query.trim()
+            Text2(
+                when {
+                    st.actor != null -> "В ролите: ${st.actor?.name}"
+                    q.isNotEmpty() -> "Резултати за „$q“"
+                    else -> "Търсене"
+                }, 16, if (st.actor != null) C.accent2 else C.text, FontWeight.Bold, 1
+            )
+            Spacer(Modifier.height(8.d))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.d), verticalAlignment = Alignment.CenterVertically) {
+                Chip("Заглавия", !st.actorMode, { st.chooseActorMode(false) }, focusRequester = chipsFocus, compact = true)
+                Chip("Актьори", st.actorMode, { st.chooseActorMode(true) }, compact = true)
+                DropBox("Година", st.year?.toString(), { yearOpen = true })
+                Toggle("Само с БГ аудио", st.bgOnly) { st.chooseBgOnly(!st.bgOnly) }
+                if (st.bgOnly) Chip("Обнови БГ", false, { st.refreshBg() }, compact = true)
+                if (st.year != null || st.bgOnly) DropBox("Изчисти", null, { st.clearFilters() }, arrow = false)
+            }
+            if (st.bgOnly) Text2(bgStatus.ifBlank { "Търсят се потвърдени БГ версии. Проверката може да е частична." },
+                10, C.dim, FontWeight.Normal, 2, Modifier.padding(top = 4.d))
+            Spacer(Modifier.height(6.d))
+            if (st.actorMode && st.actor == null && st.actors.isNotEmpty()) LazyRow(
+                Modifier.padding(vertical = 6.d), horizontalArrangement = Arrangement.spacedBy(10.d)) {
+                items(st.actors.toList(), key = { it.id }) { person ->
+                    Focusable({ st.pickActor(person) }) {
+                        Column(Modifier.size(width = 100.d, height = 112.d).background(if (it) C.cardHi else C.card).padding(6.d)) {
+                            Img(app.torrtv.data.Tmdb.img(person.photo, "w185"), Modifier.fillMaxWidth().height(72.d))
+                            Text2(person.name, 11, C.text, FontWeight.Medium, 2)
+                        }
+                    }
+                }
+            }
+            val p = st.paged
+            if (p == null) {
+                Box(Modifier.padding(top = 10.d)) {
+                    when {
+                        st.actorLoading -> Spinner()
+                        st.actorError != null -> Text2(st.actorError.orEmpty(), 13, C.red, FontWeight.Medium, 3)
+                        st.actorMode && q.length >= 2 -> if (st.actors.isEmpty()) Text2("Няма намерени актьори.", 13, C.dim, FontWeight.Medium, 1)
+                        else -> Text2("Напиши поне 2 букви с клавиатурата вляво или от телефона.", 13, C.dim, FontWeight.Medium, 2)
+                    }
+                }
+            } else {
+                PosterGrid(
+                    p, st.gridState, { st.focusKey }, { st.focusKey = it }, { st.commit(); onOpen(it) },
+                    modifier = Modifier.weight(1f).onFocusChanged { gridFocused = it.hasFocus },
+                    sidePad = 0.d, topPad = 4.d, minW = 104.d, upFocus = chipsFocus
                 )
             }
         }
-        // Обикновен ред (не Lazy): първият филтър е винаги на екрана, за да може "нагоре" от резултатите да стигне до него.
-        Row(
-            Modifier.padding(horizontal = 36.d, vertical = 4.d).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.d)
-        ) {
-            Chip("Филми / сериали", !st.actorMode, { st.chooseActorMode(false) }, focusRequester = chipsFocus)
-            Chip("Актьор", st.actorMode, { st.chooseActorMode(true) })
-            Chip("Година: ${st.year ?: "Всички"} ▾", st.year != null, { yearOpen = true })
-            Chip((if (st.bgOnly) "☑ " else "☐ ") + "Само с БГ аудио", st.bgOnly, { st.chooseBgOnly(!st.bgOnly) })
-            if (st.bgOnly) Chip("Обнови БГ наличностите", false, { st.refreshBg() })
-            if (st.year != null || st.bgOnly) Chip("Изчисти филтрите", false, { st.clearFilters() })
-        }
-        if (yearOpen) PickDialog("Година на издаване", listOf(PickOption("all", "Всички години")) +
-            (java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + 1 downTo 1900).map { PickOption(it.toString(), it.toString()) },
-            st.year?.toString() ?: "all", { st.chooseYear(it.toIntOrNull()); yearOpen = false }, { yearOpen = false })
-        if (st.bgOnly) Text2(bgStatus.ifBlank { "Търсят се потвърдени БГ версии. Проверката може да е частична." },
-            11, C.dim, FontWeight.Normal, 2, Modifier.padding(horizontal = 36.d, vertical = 3.d))
-        if (st.actor != null) Text2("В ролите: ${st.actor?.name}", 14, C.accent2, FontWeight.Bold, 1, Modifier.padding(horizontal = 36.d))
-        if (st.actorMode && st.actor == null && st.actors.isNotEmpty()) LazyRow(
-            Modifier.padding(horizontal = 36.d, vertical = 8.d), horizontalArrangement = Arrangement.spacedBy(10.d)) {
-            items(st.actors.toList(), key = { it.id }) { person ->
-                Focusable({ st.pickActor(person) }) {
-                    Column(Modifier.size(width = 100.d, height = 112.d).background(if (it) C.cardHi else C.card).padding(6.d)) {
-                        Img(app.torrtv.data.Tmdb.img(person.photo, "w185"), Modifier.fillMaxWidth().height(72.d))
-                        Text2(person.name, 11, C.text, FontWeight.Medium, 2)
-                    }
+    }
+}
+
+/** Букви по азбучен ред (най-лесно за намиране с дистанционното), латиница и цифри. */
+private val KEYS_BG = listOf("абвгдежзий", "клмнопрсту", "фхцчшщъьюя")
+private val KEYS_EN = listOf("abcdefghij", "klmnopqrst", "uvwxyz-'.&")
+private val KEYS_NUM = listOf("1234567890", "-'.,:!?&()", "")
+
+/** Клавиатурата на екрана: 10 клавиша на ред и долу 123 / EN / Интервал / ⌫ / Търси. */
+@Composable
+private fun ScreenKeyboard(
+    firstFocus: FocusRequester, onKey: (String) -> Unit, onBackspace: () -> Unit, onClear: () -> Unit, onSearch: () -> Unit
+) {
+    var layout by remember { mutableStateOf(0) } // 0 - кирилица, 1 - латиница, 2 - цифри
+    val rows = when (layout) { 1 -> KEYS_EN; 2 -> KEYS_NUM; else -> KEYS_BG }
+    Column(verticalArrangement = Arrangement.spacedBy(5.d)) {
+        rows.filter { it.isNotEmpty() }.forEachIndexed { r, row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(5.d)) {
+                row.forEachIndexed { c, ch ->
+                    Key(ch.uppercase(), Modifier.width(33.d), if (r == 0 && c == 0) firstFocus else null) { onKey(ch.toString()) }
                 }
             }
         }
-        val p = st.paged
-        if (p == null) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 36.d, vertical = 14.d)) {
-                if (st.recent.isNotEmpty()) {
-                    Text2("Последни търсения", 13, C.dim, FontWeight.Bold, 1)
-                    Spacer(Modifier.height(6.d))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.d)) {
-                        items(st.recent.toList(), key = { it }) { s -> Chip(s, false, { st.pick(s) }) }
-                        item(key = "\u0001clear") { Chip("Изчисти", false, { st.clearRecent() }, compact = true) }
-                    }
-                    Spacer(Modifier.height(20.d))
-                }
-                PhoneSearchHint()
-                Spacer(Modifier.height(20.d))
-                when {
-                    st.actorLoading -> Spinner()
-                    st.actorError != null -> Text2(st.actorError.orEmpty(), 13, C.red, FontWeight.Medium, 3)
-                    st.actorMode && st.query.trim().length >= 2 -> if (st.actors.isEmpty()) Text2("Няма намерени актьори.", 13, C.dim, FontWeight.Medium, 1)
-                    else -> Text2("Въведи поне 2 букви или избери година.", 13, C.dim, FontWeight.Medium, 1)
-                }
-            }
-        } else {
-            PosterGrid(
-                p, st.gridState, { st.focusKey }, { st.focusKey = it }, { st.commit(); onOpen(it) },
-                modifier = Modifier.onFocusChanged { gridFocused = it.hasFocus },
-                upFocus = chipsFocus
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(5.d)) {
+            Key(if (layout == 2) "АБВ" else "123", Modifier.width(52.d)) { layout = if (layout == 2) 0 else 2 }
+            Key(if (layout == 1) "БГ" else "EN", Modifier.width(52.d)) { layout = if (layout == 1) 0 else 1 }
+            Key("Интервал", Modifier.width(110.d)) { onKey(" ") }
+            Key("⌫", Modifier.width(52.d), onLongClick = onClear) { onBackspace() }
+            Key("Търси", Modifier.width(77.d), primary = true) { onSearch() }
         }
+    }
+}
+
+@Composable
+private fun Key(
+    label: String, modifier: Modifier, focusRequester: FocusRequester? = null, primary: Boolean = false,
+    onLongClick: (() -> Unit)? = null, onClick: () -> Unit
+) {
+    Focusable(onClick, modifier, RoundedCornerShape(8.d), 1.08f, ring = false, focusRequester = focusRequester, onLongClick = onLongClick) { f ->
+        Box(
+            Modifier.fillMaxWidth().height(33.d).background(if (f) C.text else if (primary) C.accent else C.card),
+            contentAlignment = Alignment.Center
+        ) { Text2(label, if (label.length == 1) 14 else 12, if (f) C.bg else C.text, FontWeight.SemiBold, 1) }
     }
 }
 
@@ -304,13 +460,21 @@ private fun PhoneSearchHint() {
     }
     val addrs = remember(tick / 4) { Graph.config.addresses() }
     val port = Graph.config.port
-    Text2("Или пиши от телефона", 13, C.dim, FontWeight.Bold, 1)
-    Spacer(Modifier.height(4.d))
-    if (addrs.isEmpty()) {
-        Text2("Телевизорът не е свързан към мрежа.", 12, C.dim, FontWeight.Normal, 1)
-    } else if (port != 0) {
-        Text2("Отвори на телефона (в същата Wi-Fi мрежа): http://${addrs.first()}:$port", 15, C.accent2, FontWeight.Bold, 2)
-        Text2("ПИН: ${Graph.config.pin}", 15, C.gold, FontWeight.Bold, 1)
+    Row(
+        Modifier.fillMaxWidth().background(C.card, RoundedCornerShape(12.d)).padding(horizontal = 14.d, vertical = 10.d),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text2("📱", 18, C.soft, FontWeight.Normal, 1)
+        Spacer(Modifier.width(12.d))
+        Column {
+            Text2("Или пиши от телефона", 12, C.text, FontWeight.Bold, 1)
+            if (addrs.isEmpty()) {
+                Text2("Телевизорът не е свързан към мрежа.", 10, C.dim, FontWeight.Normal, 1)
+            } else if (port != 0) {
+                Text2("В същата Wi-Fi мрежа отвори http://${addrs.first()}:$port", 10, C.accent2, FontWeight.Bold, 2)
+                Text2("ПИН: ${Graph.config.pin}", 11, C.gold, FontWeight.Bold, 1)
+            }
+        }
     }
 }
 

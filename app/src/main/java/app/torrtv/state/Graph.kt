@@ -1,5 +1,6 @@
 package app.torrtv.state
 
+import app.torrtv.data.AnimeInfo
 import android.app.Application
 import app.torrtv.core.Prefs
 import app.torrtv.core.TransferRates
@@ -28,6 +29,8 @@ object Graph {
     val prefs by lazy { Prefs(app) }
     val transferRates=TransferRates()
     val tmdb by lazy { Tmdb(prefs, java.io.File(app.cacheDir, "tmdb")) }
+    /** Аниме: оценка от MyAnimeList, „Излиза сега“ и „Прескочи интрото“. */
+    val anime by lazy { AnimeInfo(java.io.File(app.cacheDir, "anime")) }
     val torrents by lazy { TorrentAggregator(prefs) }
     val subs by lazy { SubtitleAggregator(prefs) }
     val subStore by lazy { SubtitleStore(app.cacheDir, subs.providers) }

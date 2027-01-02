@@ -34,7 +34,9 @@ object Library {
         val source: String,
         val tags: List<String>,
         /** Истина за запис „Следва“: предишният епизод е изгледан, този още не е почнат (няма торент и позиция). */
-        val nextUp: Boolean = false
+        val nextUp: Boolean = false,
+        /** Гледано от уеб сайт (тогава няма торент): откъде да се продължи. */
+        val web: app.torrtv.data.WebPoint? = null
     ) {
         val fraction: Float get() = if (durMs > 0) (posMs.toFloat() / durMs).coerceIn(0f, 1f) else 0f
 
@@ -105,20 +107,26 @@ object Library {
 
     fun progressOf(key: String): Progress? = progress.firstOrNull { it.media.key == key }
 
-    /** Вика се от вградения плеър на всеки няколко секунди и при затваряне. */
+    /**
+     * Вика се от вградения плеър на всеки няколко секунди и при затваряне, а при гледане в плеъра на уеб сайт -
+     * от страницата на сайта (на 10 секунди).
+     */
     fun saveProgress(req: StreamController.Req, posMs: Long, durMs: Long) {
         val m = req.media ?: return
+        val t = req.torrent
+        val w = req.webOrigin
+        if (t == null && w == null) return
         if (durMs > 0 && posMs > durMs * 0.93) {
             completed(req) // изгледано до края - вече не е за продължаване
             return
         }
-        val t = req.torrent ?: return
         if (posMs < 45_000) return // първите секунди не се броят за "започнато"
         val p = Progress(
             media = m, season = req.season ?: 0, episode = req.episode ?: 0,
             epName = req.subtitle, posMs = posMs, durMs = durMs, updated = System.currentTimeMillis(),
-            tTitle = t.title, magnet = t.magnet, hash = t.hash, size = t.size, quality = t.quality,
-            source = t.source, tags = t.tags
+            tTitle = t?.title ?: "", magnet = t?.magnet ?: "", hash = t?.hash ?: "", size = t?.size ?: 0L,
+            quality = t?.quality ?: "", source = t?.source ?: w!!.host, tags = t?.tags ?: emptyList(),
+            web = if (t == null) w else null
         )
         val i = progress.indexOfFirst { it.media.key == m.key }
         if (i >= 0) progress.removeAt(i)
@@ -157,6 +165,17 @@ object Library {
         } else {
             watched.remove(k)
         }
+        saveWatched()
+    }
+
+    /** Отбелязва (или маха отметката) на всички дадени епизоди от сезона наведнъж, с един запис. */
+    fun setSeasonWatched(m: Media, season: Int, episodes: List<Int>, on: Boolean) {
+        val now = System.currentTimeMillis()
+        for (e in episodes) {
+            val k = watchedKey(m, season, e)
+            if (on) { if (!watched.containsKey(k)) watched[k] = now } else watched.remove(k)
+        }
+        if (on) for (old in WatchedLog.overflow(watched)) watched.remove(old)
         saveWatched()
     }
 
@@ -276,13 +295,23 @@ object Library {
         put("src", p.source)
         put("tags", JSONArray(p.tags))
         if (p.nextUp) put("nu", true)
+        p.web?.let { w ->
+            put("w", JSONObject().put("h", w.host).put("p", w.page).put("pl", w.player).put("lk", w.lookup)
+                .put("po", w.playerOnly).put("op", w.originalPlayer))
+        }
     }
 
     internal fun progressFrom(o: JSONObject): Progress? {
         val m = mediaFrom(o.optJSONObject("m") ?: return null) ?: return null
         val magnet = o.optString("mg")
         val nu = o.optBoolean("nu", false)
-        if (magnet.isBlank() && !nu) return null
+        val web = o.optJSONObject("w")?.let { w ->
+            val host = w.optString("h")
+            if (host.isBlank()) null
+            else app.torrtv.data.WebPoint(host, w.optString("p"), w.optString("pl"), w.optBoolean("lk", true),
+                w.optBoolean("po", false), w.optBoolean("op", false))
+        }
+        if (magnet.isBlank() && !nu && web == null) return null
         val tg = o.optJSONArray("tags")
         return Progress(
             media = m, season = o.optInt("s"), episode = o.optInt("e"), epName = o.optString("en"),
@@ -290,7 +319,8 @@ object Library {
             tTitle = o.optString("tt"), magnet = magnet, hash = o.optString("h"), size = o.optLong("sz"),
             quality = o.optString("q"), source = o.optString("src"),
             tags = List(tg?.length() ?: 0) { tg!!.optString(it) },
-            nextUp = nu
+            nextUp = nu,
+            web = if (magnet.isBlank()) web else null
         )
     }
 }

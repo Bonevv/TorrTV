@@ -124,6 +124,7 @@ private fun SettingsPane(section: String, modifier: Modifier) {
     var metaLang by remember { mutableStateOf(prefs.metaLang) }
     var subLangs by remember { mutableStateOf(prefs.subLangs) }
     var subAuto by remember { mutableStateOf(prefs.subAuto) }
+    var subAutoSync by remember { mutableStateOf(prefs.subAutoSync) }
     var subSize by remember { mutableStateOf(prefs.subSize) }
     var subEdge by remember { mutableStateOf(prefs.subEdge) }
     var subLift by remember { mutableStateOf(prefs.subLift) }
@@ -318,6 +319,15 @@ private fun SettingsPane(section: String, modifier: Modifier) {
                 Spacer(Modifier.height(4.d))
                 Text2("Търсенето и сравнението не свалят файлове. Сами: избират се при пускане. При ръчен избор се теглят само потвърдените. Вече свалените се ползват от кеша (до 64 MB, пази се и след рестарт).", 11, C.dim, FontWeight.Normal, 4)
                 Spacer(Modifier.height(10.d))
+                Text2("Наместване по говора", 13, C.dim, FontWeight.Bold, 1)
+                Spacer(Modifier.height(4.d))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.d)) {
+                    Chip("Включено", subAutoSync, { subAutoSync = true; prefs.subAutoSync = true })
+                    Chip("Изключено", !subAutoSync, { subAutoSync = false; prefs.subAutoSync = false })
+                }
+                Spacer(Modifier.height(4.d))
+                Text2("Вграденият плеър слуша кога се говори и сам мести субтитрите, ако избързват или закъсняват (след около 3 минути гледане). Мести ги само когато е сигурен. Ако ги наместиш ръчно, спира за тях. Не работи, когато Dolby звукът отива направо към телевизора или саундбара (пряк изход).", 11, C.dim, FontWeight.Normal, 4)
+                Spacer(Modifier.height(10.d))
                 Text2("Размер", 13, C.dim, FontWeight.Bold, 1)
                 Spacer(Modifier.height(4.d))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.d)) {
@@ -439,10 +449,6 @@ private fun SettingsPane(section: String, modifier: Modifier) {
                     Text2(updMsg, 12, C.accent2, FontWeight.Medium, 3)
                 }
             }
-        }
-
-        if (section == "upd") item(key = "sig") {
-            Box(Modifier.fillMaxWidth().padding(top = 14.d, bottom = 6.d), contentAlignment = Alignment.Center) { Signature(large = true) }
         }
 
         if (ADV_TABS.any { it.first == section }) {

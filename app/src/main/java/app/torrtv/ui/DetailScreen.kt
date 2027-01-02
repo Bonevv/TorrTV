@@ -1,11 +1,14 @@
 package app.torrtv.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,9 +23,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,17 +38,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import app.torrtv.core.StreamFit
 import app.torrtv.core.Storage
 import app.torrtv.core.formatSize
 import app.torrtv.data.Detail
 import app.torrtv.data.Media
 import app.torrtv.data.MediaType
-import app.torrtv.data.torrents.TorrentAggregator
 import app.torrtv.data.torrents.TorrentResult
 import app.torrtv.data.torrents.PlaybackAdvisor
 import app.torrtv.state.DetailState
@@ -62,12 +68,11 @@ fun seedColor(n: Int): Color = when {
     else -> C.red
 }
 
-// Разделите в страничния панел. Заглавието и бутоните горе са неподвижни и никога не се плъзгат.
+// Разделите в карето „Откъде да гледаш?“ вдясно. Информацията и бутоните са вляво.
 private const val TAB_EPS = "eps"
 private const val TAB_TOR = "tor"
 private const val TAB_WEB = "web"
-private const val TAB_ABOUT = "about"
-private const val TAB_REC = "rec"
+private const val TAB_BG = "bg"
 
 private val QUALITIES = listOf("all", "4K", "1080p", "720p", "480p", "SD")
 
@@ -75,32 +80,43 @@ private val QUALITIES = listOf("all", "4K", "1080p", "720p", "480p", "SD")
 fun nextOption(options: List<String>, current: String): String =
     if (options.isEmpty()) current else options[(options.indexOf(current) + 1) % options.size]
 
+/**
+ * Страницата на филм или сериал. Вляво: заглавието, кратка информация, бутоните, сезоните (при сериал) и подобните
+ * заглавия. Вдясно: карето „Откъде да гледаш?“ с торентите, уеб плеърите и българските сайтове (при сериал - и епизодите).
+ */
 @Composable
-fun DetailScreen(st: DetailState, onOpen: (Media) -> Unit, onPlay: (TorrentResult, Long) -> Unit, sheetOpen: Boolean = false) {
+fun DetailScreen(
+    st: DetailState, onOpen: (Media) -> Unit, onPlay: (TorrentResult, Long) -> Unit,
+    sheetOpen: Boolean = false, onBack: (() -> Unit)? = null
+) {
     val d = st.detail
     val playFocus = remember { FocusRequester() }
     var quality by remember(st) { mutableStateOf("all") }
     var site by remember(st) { mutableStateOf("all") }
     var pickSite by remember(st) { mutableStateOf(false) }
     var pickQuality by remember(st) { mutableStateOf(false) }
-    val tab=st.selectedPane
     var pickSource by remember(st){mutableStateOf(false)}
     var showStatus by remember(st){mutableStateOf(false)}
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val leftScroll = remember(st) { ScrollState(0) }
 
     LaunchedEffect(st) { if (st.detail == null) st.start() }
-    // Фокусът отива на „Гледай“ - при отваряне и когато се върнем на тази страница от друго заглавие.
-    LaunchedEffect(st, d != null) { if (d != null && !(tab==TAB_REC && st.recommendationFocusKey!=null)) playFocus.tryRequest() }
+    // Фокусът отива на „Гледай“ - при отваряне и когато се върнем тук (освен ако се връщаме от подобно заглавие:
+    // тогава е на плаката, от който сме го отворили).
+    LaunchedEffect(st, d != null) { if (d != null && st.recommendationFocusKey == null) playFocus.tryRequest() }
     // При „Продължи“ търсенето на торенти е отложено: пуска се, щом диалогът за пускане не е отворен.
     LaunchedEffect(d != null, sheetOpen,st.episodeLoading) { if (d != null && !sheetOpen) st.ensureTorrents() }
-    LaunchedEffect(st,tab,st.season,st.episode,st.episodeLoading){
-        if(!st.episodeLoading){if(tab==TAB_WEB)st.ensureWeb() else if(tab==TAB_TOR)st.ensureTorrents(explicit=true)}
+    LaunchedEffect(st,st.selectedPane,st.season,st.episode,st.episodeLoading){
+        val tab=st.selectedPane
+        if(!st.episodeLoading){if(tab==TAB_WEB || tab==TAB_BG)st.ensureWeb() else if(tab==TAB_TOR)st.ensureTorrents(explicit=true)}
     }
 
-    Box(Modifier.fillMaxSize()) {
-        // фон
-        Img(Look.img(d?.media?.backdropPath, "w780"), Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xCC07090E), Color(0xF507090E), C.bg))))
+    Box(Modifier.fillMaxSize().background(C.bg)) {
+        // Фонът: кадърът е вдясно и преминава в черно към текста и към долния край.
+        d?.media?.backdropPath?.let { Img(Look.img(it, "w780"), Modifier.align(Alignment.TopEnd).fillMaxWidth(0.78f).fillMaxHeight()) }
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
+            0f to C.bg, 0.3f to Color(0xF008090D), 0.62f to Color(0xA608090D), 1f to Color(0x7308090D))))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color(0x0008090D), 1f to C.bg)))
 
         if (d == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -134,6 +150,12 @@ fun DetailScreen(st: DetailState, onOpen: (Media) -> Unit, onPlay: (TorrentResul
             st.torrents.filter { (qSel == "all" || it.quality == qSel) && (siteSel == "all" || it.onSite(siteSel)) }.take(60)
         }
         val web = remember(st.detail, st.season, st.episode, st.bgWebSources, st.apiWebSources) { st.webSources() }
+        // Българските сайтове (с техния плеър) са отделно от другите уеб плеъри.
+        val bgList = remember(web, st.bgWebSources) {
+            val keys = st.bgWebSources.map { it.key }.toSet()
+            web.filter { it.key in keys || it.originalPlayer }
+        }
+        val webList = remember(web, bgList) { web.filter { s -> bgList.none { it.key == s.key } } }
         val webOn = Graph.prefs.webEnabled
         // Свободно място на избраното място и измерени скорости - за етикетите „събира се“ и „гладко“.
         val place = remember { Storage.chosen(ctx, Graph.prefs.storageId) }
@@ -152,6 +174,13 @@ fun DetailScreen(st: DetailState, onOpen: (Media) -> Unit, onPlay: (TorrentResul
         val pr = Library.progressOf(d.media.key)?.takeIf {
             !it.nextUp && (d.media.type == MediaType.MOVIE || (it.season == st.season && it.episode == st.episode))
         }
+        // „Гледай“ от Любими: щом търсенето свърши, се пуска най-подходящият торент (ако няма - остава страницата).
+        LaunchedEffect(st.searching, best?.hash, sheetOpen) {
+            if (st.autoPlay && !st.searching && !sheetOpen && st.torrents.isNotEmpty()) {
+                st.autoPlay = false
+                best?.let { onPlay(it, 0L) }
+            }
+        }
         if(pickSource)SourcePicker(st,null,
             onTorrent={onPlay(it,0L)},
             onWeb={i->app.torrtv.web.WebPlay.open(ctx,st.webSources(),i,st.webRequest())},
@@ -169,78 +198,394 @@ fun DetailScreen(st: DetailState, onOpen: (Media) -> Unit, onPlay: (TorrentResul
             qSel, { quality = it; pickQuality = false }, { pickQuality = false }
         )
 
-        Column(Modifier.fillMaxSize()) {
-            // Горната част е извън всеки списък: нищо не я плъзга, затова заглавието винаги се вижда.
-            DetailHeader(st, d, best, pr, playFocus, onPlay,{pickSource=true},{showStatus=true}) { st.selectedPane = TAB_WEB }
-            Box(Modifier.padding(horizontal = 36.d).fillMaxWidth().height(1.d).background(C.line))
+        val tabs = buildList {
+            if (isTv) add(Triple(TAB_EPS, "Епизоди", if (st.episodes.isNotEmpty()) "${st.episodes.size}" else ""))
+            add(Triple(TAB_TOR, "Торенти", if (st.torrents.isNotEmpty()) "${st.torrents.size}" else if (st.searching) "…" else if (st.sourceOnly) "" else "0"))
+            if (!st.sourceOnly || webList.isNotEmpty()) add(Triple(TAB_WEB, "Уеб плеъри", if (webOn && webList.isNotEmpty()) "${webList.size}" else ""))
+            add(Triple(TAB_BG, "БГ сайтове",
+                if (!webOn) "" else if (bgList.isNotEmpty()) "${bgList.size}" else if (st.webLoading) "…" else if (st.webCheckedOrRequested) "0" else ""))
+        }
+        val tab = st.selectedPane.takeIf { id -> tabs.any { it.first == id } } ?: tabs.first().first
 
-            Row(
-                Modifier.weight(1f).fillMaxWidth().padding(start = 36.d, end = 36.d, top = 12.d, bottom = 12.d),
-                horizontalArrangement = Arrangement.spacedBy(18.d)
+        Row(Modifier.fillMaxSize().padding(start = 42.d, end = 42.d), horizontalArrangement = Arrangement.spacedBy(24.d)) {
+            // Вляво: информацията и бутоните; плъзга се нагоре, когато фокусът слезе до подобните заглавия.
+            Column(
+                (if (isTv) Modifier.width(430.d) else Modifier.weight(1f)).fillMaxHeight().verticalScroll(leftScroll)
+                    .padding(top = 16.d, bottom = 24.d)
             ) {
-                // Вляво: какво да се показва и филтри за торентите.
-                val tabs = buildList {
-                    if (isTv) add(Triple(TAB_EPS, "Епизоди", if (st.episodes.isNotEmpty()) "${st.episodes.size}" else ""))
-                    add(Triple(TAB_TOR, "Торенти", if (st.torrents.isNotEmpty()) "${st.torrents.size}" else if (st.searching) "…" else "0"))
-                    add(Triple(TAB_WEB, "Уеб сайтове", if (webOn && web.isNotEmpty()) "${web.size}" else ""))
-                    add(Triple(TAB_ABOUT, "Описание", ""))
-                    if(!st.sourceOnly)add(Triple(TAB_REC, "Подобни", ""))
+                if (onBack != null) BackLink(onBack) else Spacer(Modifier.height(26.d))
+                Spacer(Modifier.height(10.d))
+                DetailHeader(st, d, best, pr, playFocus, onPlay, { pickSource = true }) {
+                    st.selectedPane = if (Graph.bgWeb.has(d.media)) TAB_BG else TAB_WEB
                 }
-                val failedSubs = st.subStatus.entries.filter { it.value.startsWith("✗") }.map { it.key }.sorted()
-                SidePanel {
-                    items(tabs, key = { it.first }) { (id, label, count) -> SideTab(label, count, tab == id) { st.selectedPane = id } }
-                    if (tab == TAB_TOR && (qOptions.size > 1 || siteList.size > 1)) {
-                        panelDivider("fdiv")
-                        if (qOptions.size > 1) item(key = "fq") {
-                            FilterButton(
-                                "Качество",
-                                if (qSel == "all") "Всички · ${st.torrents.size}" else "$qSel · ${st.torrents.count { it.quality == qSel }}"
-                            ) { pickQuality = true }
+                if (isTv && d.seasons.isNotEmpty()) SeasonList(st, d)
+                if (!st.sourceOnly) SimilarRow(st, onOpen)
+            }
+
+            // Вдясно: откъде да се гледа (при сериал - и епизодите на избрания сезон).
+            val cardShape = RoundedCornerShape(14.d)
+            Column(
+                (if (isTv) Modifier.weight(1f) else Modifier.width(340.d)).fillMaxHeight()
+                    .padding(top = 52.d, bottom = 20.d)
+                    .clip(cardShape).background(Color(0xE60E1016)).border(1.d, C.ghostLine, cardShape)
+                    .padding(start = 14.d, end = 14.d, top = 12.d, bottom = 10.d)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.d)) {
+                    if (tab == TAB_EPS) {
+                        val all = st.episodes.map { it.number }
+                        val allSeen = all.isNotEmpty() && all.all { Library.isWatched(d.media, st.season, it) }
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Text2(if (st.season == 0) "Специални" else "Сезон ${st.season}", 15, C.text, FontWeight.Bold, 1)
+                            if (all.isNotEmpty()) Text2("  ·  ${all.size} " + if (all.size == 1) "епизод" else "епизода", 13, C.dim, FontWeight.Medium, 1)
                         }
-                        if (siteList.size > 1) item(key = "fs") {
-                            FilterButton(
-                                "Сайт",
-                                if (siteSel == "all") "Всички сайтове" else "$siteSel · ${siteList.firstOrNull { it.first == siteSel }?.second ?: 0}"
-                            ) { pickSite = true }
+                        if (all.isNotEmpty()) Chip(if (allSeen) "✓ Сезонът е гледан" else "Отметни сезона като гледан", false,
+                            { Library.setSeasonWatched(d.media, st.season, all, !allSeen) }, compact = true)
+                    } else {
+                        Text2("Откъде да гледаш?", 15, C.text, FontWeight.Bold, 1, Modifier.weight(1f))
+                        if (st.searching || st.webLoading) Spinner(14.d)
+                        Chip("↻ Обнови", false, { st.refreshSources() }, compact = true)
+                    }
+                }
+                Spacer(Modifier.height(8.d))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.d)) {
+                    tabs.forEach { (id, label, count) -> CardTab(label, count, tab == id) { st.selectedPane = id } }
+                }
+                Box(Modifier.fillMaxWidth().height(1.d).background(C.line))
+                Spacer(Modifier.height(8.d))
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (tab) {
+                        TAB_EPS -> EpisodesList(st, d, playFocus)
+                        TAB_WEB -> WebList(st, webList, web, webOn, bg = false)
+                        TAB_BG -> WebList(st, bgList, web, webOn, bg = true)
+                        else -> TorrentsList(
+                            st, shown,
+                            if (qOptions.size > 1) qSel else null, if (siteList.size > 1) siteSel else null,
+                            { pickQuality = true }, { pickSite = true }, rowFit, onPlay, qSel + "|" + siteSel
+                        )
+                    }
+                }
+                CardFooter(
+                    st, tab,
+                    "Свободно " + app.torrtv.core.CacheManager.fmt(freeBytes) + " (" + place.label.lowercase() + ")" +
+                        (if (netMbps > 0) " · мрежа ${netMbps.toInt()} Mbit/s" else "")
+                ) { showStatus = true }
+            }
+        }
+    }
+}
+
+/** „‹ Назад“ горе вляво - за тези, които не помнят бутона на дистанционното. */
+@Composable
+private fun BackLink(onBack: () -> Unit) {
+    Focusable(onBack, Modifier, RoundedCornerShape(8.d), 1.03f, ring = false) { f ->
+        Text2("‹  Назад", 12, if (f) C.bg else C.soft, FontWeight.SemiBold, 1,
+            Modifier.background(if (f) C.text else Color.Transparent).padding(horizontal = 8.d, vertical = 5.d))
+    }
+}
+
+/** Рамкиран знак до заглавието (4K, БГ аудио, MAL 8.5...). */
+@Composable
+private fun Tag(text: String, color: Color = C.text, line: Color = Color(0x59FFFFFF)) {
+    Box(Modifier.border(1.d, line, RoundedCornerShape(5.d)).padding(horizontal = 8.d, vertical = 3.d)) {
+        Text2(text, 10, color, FontWeight.Bold, 1)
+    }
+}
+
+/** Заглавието, кратка информация, описанието, бутоните и какво ще се пусне. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailHeader(
+    st: DetailState, d: Detail, best: TorrentResult?, pr: Library.Progress?, playFocus: FocusRequester,
+    onPlay: (TorrentResult, Long) -> Unit, onPick: () -> Unit, onNoTorrents: () -> Unit
+) {
+    val isTv = d.media.type == MediaType.TV
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val resumeScope = rememberCoroutineScope()
+    // Когато фокусът е на бутон само със знак (♡, ✓), редът под бутоните казва какво прави.
+    var iconHint by remember(st) { mutableStateOf<String?>(null) }
+    Row(horizontalArrangement = Arrangement.spacedBy(18.d)) {
+        if (!isTv) {
+            Img(
+                Look.img(d.media.posterPath, "w342"),
+                Modifier.width(112.d).height(168.d).clip(RoundedCornerShape(10.d)).border(1.d, C.line, RoundedCornerShape(10.d))
+            )
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.d)) {
+            val big = d.media.title.length <= 24
+            Text(
+                d.media.title.uppercase(), color = C.text, fontFamily = TitleFont,
+                fontSize = if (big) 32.t else 26.t, lineHeight = if (big) 33.t else 27.t,
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            if (d.media.originalTitle.isNotBlank() && !d.media.originalTitle.equals(d.media.title, ignoreCase = true)) {
+                Text2("Оригинално заглавие: " + d.media.originalTitle, 11, C.dim, FontWeight.Normal, 1)
+            }
+            val meta = listOf(
+                d.media.year,
+                d.genres.take(2).joinToString(", ") { it.name },
+                if (!isTv && d.runtime > 0) runtimeText(d.runtime) else "",
+                if (isTv && d.seasons.isNotEmpty()) d.seasons.count { it.number > 0 }.let { n -> if (n == 1) "1 сезон" else "$n сезона" } else "",
+                if (isTv) d.status else ""
+            ).filter { it.isNotBlank() }
+            Text(
+                buildAnnotatedString {
+                    append(meta.joinToString("  ·  "))
+                    if (d.media.rating > 0) {
+                        if (meta.isNotEmpty()) append("  ·  ")
+                        withStyle(SpanStyle(color = C.gold, fontWeight = FontWeight.Bold)) {
+                            append("★ " + String.format(Locale.US, "%.1f", d.media.rating))
                         }
                     }
-                    if (st.subResults.isNotEmpty() || st.subStatus.isNotEmpty() || st.subSearching) {
-                        item(key = "subs") {
-                            // Подробностите по източници са в Настройки -> Разширени -> Диагностика; тук се показват само неуспелите.
-                            Column(Modifier.padding(start = 6.d, top = 12.d, end = 4.d)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.d)) {
-                                    Text2(
-                                        when {
-                                            st.subSearching -> "Субтитри: търсят се…"
-                                            st.subResults.isNotEmpty() -> "Субтитри: намерени ${st.subResults.size}"
-                                            else -> "Субтитри: не са намерени"
-                                        },
-                                        11, C.dim, FontWeight.Medium, 1
-                                    )
-                                    if (st.subSearching) Spinner(13.d)
-                                }
-                                if (failedSubs.isNotEmpty()) {
-                                    Spacer(Modifier.height(3.d))
-                                    Text2("Не отговориха: " + failedSubs.joinToString(", "), 10, C.red, FontWeight.Normal, 2)
+                },
+                color = C.soft, fontSize = 12.t, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.d)) {
+                best?.quality?.takeIf { it == "4K" || it == "1080p" }?.let { q ->
+                    if (q == "4K") Tag("4K", C.gold, C.gold) else Tag(q)
+                }
+                if (Graph.prefs.webEnabled && st.bgWebSources.any { it.bgAudio }) Tag("БГ аудио", C.green, C.green)
+                if (st.subResults.any { it.lang == "bg" }) Tag("БГ субтитри")
+                if (d.isAnime) {
+                    // Оценката от MyAnimeList (за сериал - на избрания сезон); без мрежа просто не се показва.
+                    val anime by androidx.compose.runtime.produceState<app.torrtv.data.AnimeInfo.Score?>(null, d.media.key, st.season) {
+                        value = Graph.anime.target(d.media, d.imdbId, if (isTv) st.season else null, 1)?.let { Graph.anime.score(it) }
+                    }
+                    anime?.let { s ->
+                        Tag(if (s.mal > 0) "MAL " + String.format(Locale.US, "%.2f", s.mal) else "AniList ${s.anilist}%", Color(0xFF9CB8FF), Color(0x999CB8FF))
+                    }
+                }
+            }
+            if (d.isAnime && isTv) {
+                LaunchedEffect(d.media.key) { Graph.anime.loadAiring() }
+                app.torrtv.data.AnimeInfo.airing[d.media.key]?.let { a ->
+                    Text2("Следващ епизод: " + app.torrtv.data.AnimeInfo.airingLabel(a), 12, C.green, FontWeight.Bold, 1)
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(10.d))
+    Text2(d.media.overview.ifBlank { "Няма описание." }, 12, Color(0xFFB7BCC7), FontWeight.Normal, 3)
+    Spacer(Modifier.height(12.d))
+    val epLabel = if (isTv && st.season >= 0 && st.episode > 0) (if (st.season == 0) "  Спец. Е${st.episode}" else "  С${st.season} Е${st.episode}") else ""
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(9.d), verticalArrangement = Arrangement.spacedBy(9.d)) {
+        if (pr != null) {
+            PrimaryButton("▶  Продължи" + if (isTv) epLabel else " · " + Library.fmt(pr.posMs), {
+                if (pr.web != null) resumeScope.launch { WebResume.open(ctx, st, pr) } else onPlay(pr.torrent(), pr.posMs)
+            }, focusRequester = playFocus)
+        }
+        PrimaryButton(
+            when {
+                best != null && pr != null -> "От началото"
+                best != null -> "▶  Гледай" + epLabel
+                st.episodeLoading -> "Зареждане…"
+                st.searching -> "Търсене…"
+                st.torrents.isNotEmpty()->"Избери версия"
+                else -> "▶  Гледай онлайн"
+            },
+            {
+                st.webResume = null
+                if (best != null) onPlay(best, 0L)
+                else if(st.searching || st.torrents.isNotEmpty())onPick()
+                else if(!st.episodeLoading)onNoTorrents()
+            },
+            primary = pr == null,
+            focusRequester = if (pr == null) playFocus else null
+        )
+        PrimaryButton("☰  Избери източник", onPick, primary = false)
+        val fav = Library.isFavorite(d.media.key)
+        IconButton(if (fav) "♥" else "♡", fav, C.accent2, { iconHint = if (it) (if (fav) "Махни от любими" else "Добави в любими") else null }) {
+            Library.toggleFavorite(d.media)
+        }
+        val seen = Library.isWatched(d.media, if (isTv) st.season else null, if (isTv) st.episode else null)
+        IconButton("✓", seen, C.green, {
+            iconHint = if (!it) null else when {
+                seen -> "Махни отметката „гледан“"
+                isTv -> "Отбележи епизода като гледан"
+                else -> "Отбележи като гледан"
+            }
+        }) { Library.setWatched(d.media, if (isTv) st.season else null, if (isTv) st.episode else null, !seen) }
+    }
+    // Ред под бутоните: какво ще се пусне (или докъде е гледано).
+    val few = pr == null && best != null && best.seeders in 0..4
+    val left = pr?.let { ((it.durMs - it.posMs) / 60_000).toInt() }?.takeIf { it > 0 }
+    val hint = iconHint ?: when {
+        few -> "Най-добрият торент има само ${best!!.seeders} ${if (best.seeders == 1) "сийдър" else "сийдъра"} и може да буферира. Пробвай друг от списъка или „БГ сайтове“."
+        pr != null -> listOf(
+            if (isTv) epLabel.trim() + (st.episodes.firstOrNull { it.number == pr.episode }?.name?.takeIf { it.isNotBlank() }?.let { " „$it“" } ?: "")
+            else "Спряно на " + Library.fmt(pr.posMs),
+            left?.let { "остават $it мин" } ?: "",
+            pr.web?.host ?: ""
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+        best != null -> "Ще се пусне: " + listOf(
+            best.quality, formatSize(best.size), if (best.seeders >= 0) "${best.seeders} сийдъра" else "", best.source
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+        else -> ""
+    }
+    if (hint.isNotBlank()) {
+        Spacer(Modifier.height(7.d))
+        Text2(hint, 11, if (few && iconHint == null) C.amber else C.dim, FontWeight.Medium, 2)
+    }
+    if (d.cast.isNotEmpty()) {
+        Spacer(Modifier.height(10.d))
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = C.dim)) { append("В ролите: ") }
+                append(d.cast.take(5).joinToString(", "))
+            },
+            color = C.soft, fontSize = 11.t, maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** 128 -> „2 ч 08 мин“. */
+private fun runtimeText(min: Int): String =
+    if (min < 60) "$min мин" else "${min / 60} ч " + (min % 60).toString().padStart(2, '0') + " мин"
+
+/** Квадратен бутон само със знак (♡ любими, ✓ гледан). [onFocus] казва кога е на фокус - за надписа под бутоните. */
+@Composable
+private fun IconButton(glyph: String, on: Boolean, onColor: Color, onFocus: (Boolean) -> Unit, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(10.d)
+    Focusable(onClick, Modifier.onFocusChanged { onFocus(it.isFocused) }, shape, 1.06f, ring = false) { f ->
+        Box(
+            Modifier.size(40.d).background(if (f) C.white else C.flat).border(if (f) 3.d else 1.d, if (f) C.ring else C.ghostLine, shape),
+            contentAlignment = Alignment.Center
+        ) { Text(glyph, color = if (f) C.bg else if (on) onColor else C.text, fontSize = 17.t, fontWeight = FontWeight.Bold) }
+    }
+}
+
+/** Сезоните един под друг, с колко е гледано от всеки. */
+@Composable
+private fun SeasonList(st: DetailState, d: Detail) {
+    Spacer(Modifier.height(16.d))
+    Text2("Сезони", 11, C.dim, FontWeight.Bold, 1)
+    Spacer(Modifier.height(6.d))
+    Column(Modifier.width(270.d), verticalArrangement = Arrangement.spacedBy(5.d)) {
+        // Специалните епизоди са последни.
+        d.seasons.sortedBy { if (it.number == 0) Int.MAX_VALUE else it.number }.forEach { s ->
+            val seen = (1..s.episodes).count { Library.isWatched(d.media, s.number, it) }
+            val sel = s.number == st.season
+            Focusable({ st.selectSeason(s.number); st.selectedPane = TAB_EPS }, Modifier.fillMaxWidth(), RoundedCornerShape(9.d), 1.02f, ring = false) { f ->
+                Row(
+                    Modifier.fillMaxWidth().background(if (f) C.text else if (sel) Color(0x24FFFFFF) else C.card)
+                        .padding(horizontal = 12.d, vertical = 9.d),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text2(if (s.number == 0) "Специални" else "Сезон ${s.number}", 13, if (f) C.bg else if (sel) C.text else C.soft,
+                        if (sel) FontWeight.Bold else FontWeight.Medium, 1, Modifier.weight(1f))
+                    val (txt, col) = when {
+                        s.episodes > 0 && seen >= s.episodes -> "✓ гледан" to C.green
+                        seen > 0 -> "$seen от ${s.episodes}" to C.soft
+                        s.episodes > 0 -> "${s.episodes} еп." to C.dim
+                        else -> "" to C.dim
+                    }
+                    if (txt.isNotBlank()) Text2(txt, 11, if (f) C.bg else col, FontWeight.SemiBold, 1)
+                }
+            }
+        }
+    }
+}
+
+/** Подобни заглавия: зареждат се с отварянето и дописват още при края на реда. */
+@Composable
+private fun SimilarRow(st: DetailState, onOpen: (Media) -> Unit) {
+    val recs = st.recs
+    val scope = rememberCoroutineScope()
+    val rowState = st.recommendationListState
+    LaunchedEffect(st) { if (!recs.started) recs.loadNext() }
+    LaunchedEffect(st) {
+        snapshotFlow {
+            val li = rowState.layoutInfo
+            minOf(li.visibleItemsInfo.lastOrNull()?.index ?: -1,recs.items.size-1) to recs.items.size
+        }.collect { (last, total) -> if (total>0 && recs.error==null && last >= total - 4) recs.loadNext() }
+    }
+    if (recs.started && recs.exhausted && recs.items.isEmpty() && recs.error == null) return
+    Spacer(Modifier.height(18.d))
+    Text2("Подобни заглавия", 15, C.text, FontWeight.Bold, 1)
+    if (recs.items.isEmpty()) {
+        if (recs.error != null) {
+            Row(Modifier.padding(top = 8.d), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.d)) {
+                Text2(recs.error ?: "", 12, C.red, FontWeight.Normal, 3, Modifier.weight(1f))
+                PrimaryButton("Опитай пак", { scope.launch { recs.retry() } }, primary = false)
+            }
+        } else Box(Modifier.height(100.d).fillMaxWidth(), contentAlignment = Alignment.Center) { Spinner(22.d) }
+        return
+    }
+    LazyRow(
+        state = rowState,
+        contentPadding = PaddingValues(vertical = 10.d),
+        horizontalArrangement = Arrangement.spacedBy(10.d)
+    ) {
+        items(recs.items, key = { it.key },contentType={"poster"}) { m ->
+            val fr=remember{FocusRequester()}
+            if(st.recommendationFocusKey==m.key)LaunchedEffect(Unit){fr.tryRequest();st.recommendationFocusKey=null}
+            Poster(m,96.d,{st.recommendationFocusKey=m.key;onOpen(m)},focusRequester=fr)
+        }
+        if (recs.loading) item { Box(Modifier.width(50.d).height(144.d), contentAlignment = Alignment.Center) { Spinner(20.d) } }
+    }
+}
+
+/** Раздел в карето: избраният е бял с червена черта отдолу; минаването с фокуса го избира. */
+@Composable
+private fun CardTab(label: String, count: String, selected: Boolean, onSelect: () -> Unit) {
+    Focusable(onSelect, Modifier, RoundedCornerShape(8.d), 1.03f, ring = false, onFocus = onSelect) { f ->
+        Column(Modifier.width(IntrinsicSize.Max).background(if (f) C.text else Color.Transparent).padding(start = 7.d, end = 7.d, top = 6.d)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val c = if (f) C.bg else if (selected) C.text else C.dim
+                Text2(label, 12, c, if (selected) FontWeight.Bold else FontWeight.Medium, 1)
+                if (count.isNotBlank()) Text2(" $count", 12, c, if (selected) FontWeight.Bold else FontWeight.Medium, 1)
+            }
+            Spacer(Modifier.height(6.d))
+            Box(Modifier.fillMaxWidth().height(2.d).background(if (selected && !f) C.accent else Color.Transparent))
+        }
+    }
+}
+
+/** Епизодите на избрания сезон един под друг. OK избира епизода и връща фокуса на „Гледай“. */
+@Composable
+private fun EpisodesList(st: DetailState, d: Detail, playFocus: FocusRequester) {
+    val scope = rememberCoroutineScope()
+    val list = remember(st, st.season) { LazyListState() }
+    // При отваряне се вижда избраният епизод (например този от „Продължи гледане“).
+    LaunchedEffect(st, st.season, st.episodes.size) {
+        val i = st.episodes.indexOfFirst { it.number == st.episode }
+        if (i > 0) list.scrollToItem(i)
+    }
+    Column(Modifier.fillMaxSize()) {
+        if(st.episodeLoading)Row(Modifier.padding(vertical = 4.d), verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.d)){
+            Spinner(16.d);Text2("Зареждат се епизодите…",12,C.dim,FontWeight.Medium,1)
+        }
+        if(st.episodeError!=null)ErrorLine(st.episodeError.orEmpty(),{st.retryEpisodes()})
+        if(!st.episodeLoading && st.episodeError==null && st.episodes.isEmpty())
+            Text2("Няма данни за епизодите на този сезон. Виж „БГ сайтове“ и „Уеб плеъри“.",12,C.dim,FontWeight.Medium,3)
+        val prog = Library.progressOf(d.media.key)?.takeIf { !it.nextUp && it.season == st.season && it.durMs > 0 }
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f), state = list,
+            contentPadding = PaddingValues(vertical = 4.d, horizontal = 2.d), verticalArrangement = Arrangement.spacedBy(6.d)
+        ) {
+            items(st.episodes, key = { it.number }) { e ->
+                val sel = e.number == st.episode
+                val seen = Library.isWatched(d.media, st.season, e.number)
+                Focusable({ st.selectEpisode(e.number); scope.launch { playFocus.tryRequest() } }, Modifier.fillMaxWidth(), RoundedCornerShape(10.d), 1.012f) { f ->
+                    Row(
+                        Modifier.fillMaxWidth().background(if (f) C.cardHi else if (sel) Color(0x1FFFFFFF) else Color.Transparent).padding(6.d),
+                        horizontalArrangement = Arrangement.spacedBy(12.d)
+                    ) {
+                        Box(Modifier.width(124.d).height(70.d).clip(RoundedCornerShape(8.d))) {
+                            Img(Look.img(e.stillPath, "w300"), Modifier.fillMaxSize(), fade = false)
+                            if (seen) Box(Modifier.align(Alignment.TopEnd).padding(5.d)) { Pill("✓", Color(0xCC000000), C.green) }
+                            if (prog != null && prog.episode == e.number) {
+                                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.d).background(Color(0x66FFFFFF))) {
+                                    Box(Modifier.fillMaxHeight().fillMaxWidth((prog.posMs.toFloat() / prog.durMs).coerceIn(0.02f, 1f)).background(C.accent))
                                 }
                             }
                         }
-                    }
-                }
-
-                // Вдясно: съдържанието на избрания раздел.
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    when (tab) {
-                        TAB_EPS -> EpisodesPane(st, d)
-                        TAB_WEB -> WebPane(st, web, webOn)
-                        TAB_ABOUT -> AboutPane(d)
-                        TAB_REC -> RecsPane(st, onOpen)
-                        else -> TorrentsPane(
-                            st, shown, qSel != "all" || siteSel != "all",
-                            "Свободно " + app.torrtv.core.CacheManager.fmt(freeBytes) + " (" + place.label.lowercase() + ")" +
-                                (if (netMbps > 0) " · мрежа ${netMbps.toInt()} Mbit/s" else ""),
-                            rowFit, onPlay, qSel + "|" + siteSel
-                        )
+                        Column(Modifier.weight(1f).padding(top = 2.d), verticalArrangement = Arrangement.spacedBy(3.d)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text2("${e.number}. " + e.name.ifBlank { "Епизод ${e.number}" }, 12, if (sel) C.accent2 else C.text, FontWeight.Bold, 1, Modifier.weight(1f))
+                                if (e.runtime > 0) Text2("${e.runtime} мин", 10, C.dim, FontWeight.Medium, 1)
+                            }
+                            Text2(e.overview.ifBlank { e.airDate }, 10, C.dim, FontWeight.Normal, if (f) 3 else 2)
+                        }
                     }
                 }
             }
@@ -248,98 +593,120 @@ fun DetailScreen(st: DetailState, onOpen: (Media) -> Unit, onPlay: (TorrentResul
     }
 }
 
-/** Заглавие, кратка информация и главните действия. Висотата е около 190 и не зависи от нищо отдолу. */
+/** Торентите в карето: по желание с филтър по качество и по сайт. */
 @Composable
-private fun DetailHeader(
-    st: DetailState, d: Detail, best: TorrentResult?, pr: Library.Progress?, playFocus: FocusRequester,
-    onPlay: (TorrentResult, Long) -> Unit,onPick:()->Unit,onStatus:()->Unit, onNoTorrents: () -> Unit
+private fun TorrentsList(
+    st: DetailState, shown: List<TorrentResult>, quality: String?, site: String?,
+    onQuality: () -> Unit, onSite: () -> Unit,
+    rowFit: (TorrentResult) -> Pair<StreamFit.Level, StreamFit.Level>, onPlay: (TorrentResult, Long) -> Unit, resetKey: String
 ) {
-    val isTv = d.media.type == MediaType.TV
-    Row(
-        Modifier.fillMaxWidth().padding(start = 36.d, end = 36.d, top = 20.d, bottom = 12.d),
-        horizontalArrangement = Arrangement.spacedBy(20.d)
-    ) {
-        Img(
-            Look.img(d.media.posterPath, "w342"),
-            Modifier.width(106.d).height(159.d).clip(RoundedCornerShape(10.d)).border(1.d, C.line, RoundedCornerShape(10.d))
-        )
-        Column(Modifier.weight(1f)) {
-            Text2(d.media.title, 26, C.text, FontWeight.ExtraBold, 2)
-            Spacer(Modifier.height(4.d))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.d), verticalAlignment = Alignment.CenterVertically) {
-                if (d.media.rating > 0) Pill("★ " + String.format(Locale.US, "%.1f", d.media.rating), Color(0x33FFC857), C.gold)
-                val meta = listOf(
-                    d.media.year,
-                    if (d.runtime > 0) "${d.runtime} мин" else "",
-                    if (isTv && d.seasons.isNotEmpty()) (if (d.seasons.size == 1) "1 сезон" else "${d.seasons.size} сезона") else "",
-                    if (isTv) d.status else ""
-                ).filter { it.isNotBlank() }
-                if (meta.isNotEmpty()) Text2(meta.joinToString("  ·  "), 13, C.dim, FontWeight.Medium, 1)
-                if (d.genres.isNotEmpty()) Text2(d.genres.take(4).joinToString(" · ") { it.name }, 12, C.accent2, FontWeight.Medium, 1, Modifier.weight(1f))
+    // Нов списък (и връщане най-горе) при смяна на филтъра.
+    val rows = remember(st, resetKey) { LazyListState() }
+    Column(Modifier.fillMaxSize()) {
+        if (quality != null || site != null) {
+            Row(Modifier.padding(bottom = 7.d), horizontalArrangement = Arrangement.spacedBy(6.d)) {
+                if (quality != null) DropBox("Качество", quality.takeIf { it != "all" }, onQuality)
+                if (site != null) DropBox("Сайт", site.takeIf { it != "all" }, onSite)
             }
-            if (Graph.prefs.webEnabled && st.bgWebSources.any { it.bgAudio }) Text2("🇧🇬 Има БГ аудио версия във уеб", 13, C.green, FontWeight.Bold, 1)
-            Spacer(Modifier.height(10.d))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.d), verticalAlignment = Alignment.CenterVertically) {
-                if (pr != null) {
-                    PrimaryButton("▶  Продължи · " + Library.fmt(pr.posMs), { onPlay(pr.torrent(), pr.posMs) }, focusRequester = playFocus)
+        }
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f), state = rows,
+            contentPadding = PaddingValues(vertical = 2.d, horizontal = 2.d), verticalArrangement = Arrangement.spacedBy(5.d)
+        ) {
+            if (shown.isEmpty()) {
+                item(key = "none") {
+                    Text2(
+                        when {
+                            st.searching -> "Търсене в източниците…"
+                            st.torrents.isNotEmpty() -> "Няма торенти с този избор. Смени качеството или сайта."
+                            else -> "Няма намерени торенти. Пробвай „БГ сайтове“ или „Уеб плеъри“."
+                        },
+                        12, C.dim, FontWeight.Normal, 3, Modifier.padding(vertical = 6.d)
+                    )
                 }
-                PrimaryButton(
-                    when {
-                        best != null && pr != null -> "От началото"
-                        best != null -> "▶  Гледай"
-                        st.episodeLoading -> "Зареждане…"
-                        st.searching -> "Търсене…"
-                        st.torrents.isNotEmpty()->"Избери версия"
-                        else -> "Уеб плеъри"
-                    },
-                    {
-                        if (best != null) onPlay(best, 0L)
-                        else if(st.searching || st.torrents.isNotEmpty())onPick()
-                        else if(!st.episodeLoading)onNoTorrents()
-                    },
-                    primary = pr == null,
-                    focusRequester = if (pr == null) playFocus else null
-                )
-                PrimaryButton("Избери източник",onPick,primary=false)
             }
-            Spacer(Modifier.height(6.d))
-            Row(horizontalArrangement=Arrangement.spacedBy(8.d),verticalAlignment=Alignment.CenterVertically){
-                val fav = Library.isFavorite(d.media.key)
-                Chip(if (fav) "♥ В любими" else "♡ Любими", fav, { Library.toggleFavorite(d.media) }, compact = true)
-                val seen = Library.isWatched(d.media, if (isTv) st.season else null, if (isTv) st.episode else null)
-                Chip(
-                    when {
-                        seen -> if (isTv) "✓ Гледан епизод" else "✓ Гледан"
-                        isTv -> "Отметни епизода"
-                        else -> "Отметни като гледан"
-                    },
-                    seen,
-                    { Library.setWatched(d.media, if (isTv) st.season else null, if (isTv) st.episode else null, !seen) },
-                    compact = true
-                )
-                Chip("↻ Обнови", false, { st.refreshSources() }, compact = true)
-                Chip("Състояние",false,onStatus,compact=true)
-            }
-            // Един ред под бутоните: кой епизод е избран и кой торент ще се пусне.
-            val few = pr == null && best != null && best.seeders in 0..4
-            val epTag = if (isTv && st.season>=0 && st.episode>0) "Сезон ${st.season} · Епизод ${st.episode}" else ""
-            val hint = when {
-                few -> "Най-добрият торент има само ${best!!.seeders} ${if (best.seeders == 1) "сийдър" else "сийдъра"} и може да буферира. Пробвай друг от списъка или „Уеб сайтове“."
-                pr == null && best != null -> listOf(
-                    epTag,
-                    "Ще се пусне: " + listOf(
-                        best.quality, formatSize(best.size),
-                        if (best.seeders >= 0) "${best.seeders} сийдъра" else "", best.source
-                    ).filter { it.isNotBlank() }.joinToString(" · ")
-                ).filter { it.isNotBlank() }.joinToString("  ·  ")
-                else -> epTag
-            }
-            if (hint.isNotBlank()) {
-                Spacer(Modifier.height(6.d))
-                Text2(hint, 11, if (few) C.amber else C.dim, FontWeight.Medium, 2)
+            items(shown, key = { it.hash + it.source }) { t ->
+                val fit = remember(t.hash, st.subResults) { st.subFit(t) }
+                val (sf, sm) = rowFit(t)
+                TorrentRow(t, fit, sf, sm) { onPlay(t, 0L) }
             }
         }
     }
+}
+
+/** Уеб плеърите или българските сайтове ([bg]) за избрания филм или епизод. */
+@Composable
+private fun WebList(st: DetailState, list: List<WebSources.Source>, all: List<WebSources.Source>, webOn: Boolean, bg: Boolean) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Column(Modifier.fillMaxSize()) {
+        if (bg && st.type == MediaType.TV) st.detail?.let { WebEpisodeSelectors(st, it) }
+        if (st.webLoading) Row(Modifier.padding(vertical = 4.d), verticalAlignment = Alignment.CenterVertically) {
+            Spinner(14.d); Spacer(Modifier.width(8.d))
+            Text2(if (bg) "Питат се българските сайтове…" else "Проверяват се плеърите…", 11, C.dim, FontWeight.Normal, 1)
+        }
+        if (st.webError != null) Text2(st.webError.orEmpty(), 11, C.amber, FontWeight.Medium, 3, Modifier.padding(vertical = 4.d))
+        when {
+            !webOn -> Text2("Уеб сайтовете са изключени. Включват се от Настройки → Уеб сайтове.", 12, C.dim, FontWeight.Normal, 3)
+            list.isEmpty() -> Text2(
+                when {
+                    st.webLoading -> "Версиите още се проверяват…"
+                    bg -> "Няма намерена версия в българските сайтове за това заглавие."
+                    else -> "Няма намерени уеб плеъри. Опитай „Обнови“."
+                }, 12, C.dim, FontWeight.Normal, 3, Modifier.padding(vertical = 6.d)
+            )
+            else -> LazyColumn(
+                Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(vertical = 2.d, horizontal = 2.d), verticalArrangement = Arrangement.spacedBy(5.d)
+            ) {
+                items(list, key = { it.key }) { s ->
+                    PickRow(
+                        left = if (s.bgAudio) "🇧🇬" else if (bg) "BG" else "WEB", title = s.host,
+                        sub = webLine(s, st), right = "▶", rightColor = C.accent
+                    ) { app.torrtv.web.WebPlay.open(ctx, all, all.indexOfFirst { it.key == s.key }.coerceAtLeast(0), st.webRequest()) }
+                }
+            }
+        }
+    }
+}
+
+/** Долу в карето: субтитрите, кои източници не са отговорили и подробното състояние. */
+@Composable
+private fun CardFooter(st: DetailState, tab: String, freeText: String, onStatus: () -> Unit) {
+    val failedSubs = st.subStatus.entries.filter { it.value.startsWith("✗") }.map { it.key }.sorted()
+    val failedTor = st.torrentStatus.entries.filter { it.value.startsWith("✗") }.map { it.key }.sorted()
+    Spacer(Modifier.height(6.d))
+    Box(Modifier.fillMaxWidth().height(1.d).background(C.line))
+    Row(Modifier.fillMaxWidth().padding(top = 7.d), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.d)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.d)) {
+            val found = st.subResults
+            Text2(
+                when {
+                    st.subSearching -> "Субтитри: търсят се…"
+                    found.isNotEmpty() -> "✓ Субтитри: " + subsSummary(found.map { it.lang })
+                    else -> "Субтитри: не са намерени"
+                },
+                10, if (found.isNotEmpty()) C.soft else C.dim, FontWeight.Medium, 1
+            )
+            val line = when {
+                tab == TAB_TOR && failedTor.isNotEmpty() -> "Не отговориха: " + failedTor.joinToString(", ")
+                tab == TAB_TOR -> freeText
+                (tab == TAB_BG || tab == TAB_WEB) && st.bgSilent.isNotEmpty() -> "Не отговарят: ${st.bgSilent.joinToString(", ")}. „Обнови“ ги пита пак."
+                failedSubs.isNotEmpty() -> "Субтитри не дадоха: " + failedSubs.joinToString(", ")
+                else -> ""
+            }
+            if (line.isNotBlank()) Text2(line, 10, if (line.startsWith("Не ")) C.amber else C.dim, FontWeight.Normal, 2)
+        }
+        Chip("Състояние", false, onStatus, compact = true)
+    }
+}
+
+/** [„bg“, „bg“, „en“] -> „2 български, 1 английски“. */
+internal fun subsSummary(langs: List<String>): String {
+    val names = mapOf("bg" to "български", "en" to "английски")
+    val counts = langs.groupingBy { it.lowercase(Locale.ROOT) }.eachCount()
+    val main = listOf("bg", "en").mapNotNull { l -> counts[l]?.let { "$it ${names[l]}" } }
+    val other = counts.filterKeys { it !in names }.values.sum()
+    return (main + if (other > 0) listOf("$other други") else emptyList()).joinToString(", ")
 }
 
 /** Ред от менюто вляво: избраният раздел има златна чертичка, фокусираният е светъл. */
@@ -348,8 +715,8 @@ internal fun SideTab(label: String, count: String, selected: Boolean, onClick: (
     Focusable(onClick, Modifier.fillMaxWidth(), RoundedCornerShape(10.d), 1f, ring = false) { f ->
         Row(
             Modifier.fillMaxWidth()
-                .background(if (f) C.text else if (selected) Color(0x24FFFFFF) else Color.Transparent)
-                .padding(start = 8.d, end = 10.d, top = 7.d, bottom = 7.d),
+                .background(if (f) C.text else if (selected) Color(0x2EFFFFFF) else C.card)
+                .padding(start = 8.d, end = 10.d, top = 8.d, bottom = 8.d),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -388,63 +755,10 @@ internal fun FilterButton(label: String, value: String, onClick: () -> Unit) {
 @Composable
 internal fun PaneTitle(text: String, sub: String = "") {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(3.d).height(16.d).clip(RoundedCornerShape(2.d)).background(C.accent))
-        Spacer(Modifier.width(9.d))
-        Text2(text, 17, C.text, FontWeight.Bold, 1)
+        Text2(text, 16, C.text, FontWeight.Bold, 1)
         if (sub.isNotBlank()) {
             Spacer(Modifier.width(10.d))
             Text2(sub, 12, C.dim, FontWeight.Medium, 1)
-        }
-    }
-}
-
-@Composable
-private fun TorrentsPane(
-    st: DetailState, shown: List<TorrentResult>, filtered: Boolean, freeText: String,
-    rowFit: (TorrentResult) -> Pair<StreamFit.Level, StreamFit.Level>, onPlay: (TorrentResult, Long) -> Unit, resetKey: String
-) {
-    // Нов списък (и връщане най-горе) при смяна на филтъра.
-    val rows = remember(st, resetKey) { LazyListState() }
-    val failed = st.torrentStatus.entries.filter { it.value.startsWith("✗") }.map { it.key }.sorted()
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(top = 4.d, bottom = 6.d), verticalAlignment = Alignment.CenterVertically) {
-            PaneTitle(
-                "Торенти",
-                if (filtered) "${shown.size} от ${st.torrents.size}" else if (st.torrents.isNotEmpty()) "${st.torrents.size}" else ""
-            )
-            if (st.searching) {
-                Spacer(Modifier.width(10.d))
-                Spinner(16.d)
-            }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                Text2(freeText, 11, C.dim, FontWeight.Normal, 1)
-            }
-        }
-        // Източници, които не са отговорили (останалите се виждат във филтъра по сайт).
-        if (failed.isNotEmpty()) {
-            Text2("Не отговориха: " + failed.joinToString(", "), 11, C.red, FontWeight.Medium, 2, Modifier.padding(bottom = 6.d))
-        }
-        LazyColumn(
-            Modifier.fillMaxWidth().weight(1f), state = rows,
-            contentPadding = PaddingValues(horizontal = 6.d, vertical = 4.d)
-        ) {
-            if (shown.isEmpty()) {
-                item(key = "none") {
-                    Text2(
-                        when {
-                            st.searching -> "Търсене в източниците…"
-                            st.torrents.isNotEmpty() -> "Няма торенти с този избор. Смени качеството или сайта."
-                            else -> "Няма намерени торенти. Виж Настройки → Диагностика или пробвай „Уеб сайтове“."
-                        },
-                        13, C.dim, FontWeight.Normal, 2, Modifier.padding(vertical = 8.d)
-                    )
-                }
-            }
-            items(shown, key = { it.hash + it.source }) { t ->
-                val fit = remember(t.hash, st.subResults) { st.subFit(t) }
-                val (sf, sm) = rowFit(t)
-                TorrentRow(t, fit, sf, sm) { onPlay(t, 0L) }
-            }
         }
     }
 }
@@ -473,233 +787,69 @@ private fun WebEpisodeSelectors(st:DetailState,d:Detail) {
     },st.episode.toString(),{st.selectEpisode(it.toInt());episodesOpen=false},{episodesOpen=false})
 }
 
-@Composable
-private fun EpisodesPane(st: DetailState, d: Detail) {
-    Column(Modifier.fillMaxSize()) {
-        Spacer(Modifier.height(2.d))
-        WebEpisodeSelectors(st,d)
-        if(st.episodeLoading)Spinner(18.d)
-        LazyRow(contentPadding = PaddingValues(horizontal = 6.d, vertical = 4.d), horizontalArrangement = Arrangement.spacedBy(8.d)) {
-            items(d.seasons, key = { it.number }) { s ->
-                Chip(
-                    if (s.number == 0) "Специални" else "Сезон ${s.number}",
-                    s.number == st.season, { st.selectSeason(s.number) }
-                )
-            }
-        }
-        Spacer(Modifier.height(8.d))
-        if(st.episodeLoading)Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.d)){
-            Spinner(16.d);Text2("Зареждат се епизодите…",12,C.dim,FontWeight.Medium,1)
-        }
-        if(st.episodeError!=null)ErrorLine(st.episodeError.orEmpty(),{st.retryEpisodes()})
-        if(!st.episodeLoading && st.episodeError==null && st.episodes.isEmpty())
-            Text2("Няма данни за епизодите на този сезон. Провери и „Уеб сайтове“.",12,C.dim,FontWeight.Medium,3)
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 6.d, vertical = 8.d),
-            horizontalArrangement = Arrangement.spacedBy(12.d)
-        ) {
-            items(st.episodes, key = { it.number }) { e ->
-                val sel = e.number == st.episode
-                Focusable({ st.selectEpisode(e.number) }, Modifier.width(190.d), RoundedCornerShape(10.d), 1f, glow=false) { f ->
-                    Column(Modifier.background(if (sel) C.cardHi else C.card)) {
-                        Box {
-                            Img(Look.img(e.stillPath, "w300"), Modifier.fillMaxWidth().height(104.d),fade=false)
-                            Box(Modifier.padding(6.d)) { Pill("Еп. ${e.number}", Color(0xCC000000), if (sel) C.accent2 else C.text) }
-                            if (Library.isWatched(d.media, st.season, e.number)) {
-                                Box(Modifier.align(Alignment.TopEnd).padding(6.d)) { Pill("✓", Color(0xCC000000), C.green) }
-                            }
-                        }
-                        Column(Modifier.padding(8.d)) {
-                            Text2(e.name.ifBlank { "Епизод ${e.number}" }, 12, C.text, FontWeight.Bold, 1)
-                            Text2(
-                                if (f && e.overview.isNotBlank()) e.overview else listOf(e.airDate, if (e.runtime > 0) "${e.runtime} мин" else "").filter { it.isNotBlank() }.joinToString(" · "),
-                                10, C.dim, FontWeight.Normal, 3
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /** Описанието на уеб източника плюс какво се знае от този телевизор: работи ли, вграден плеър, субтитри от сайта. */
 internal fun webLine(s: WebSources.Source, st: DetailState): String {
     val extra = app.torrtv.web.WebHealth.note(s, app.torrtv.web.WebHealth.titleKey(st.type == MediaType.TV, st.id))
     return if (extra.isBlank()) s.summary else s.summary + " · " + extra
 }
 
-@Composable
-private fun WebPane(st: DetailState, web: List<WebSources.Source>, webOn: Boolean) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    var bgOnly by remember(st){mutableStateOf(st.detail?.media?.let{Graph.bgWeb.has(it)}==true)}
-    val shown=web.filter{!bgOnly || it.bgAudio}
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.padding(top = 4.d, bottom = 8.d)) {
-            PaneTitle("Уеб плеъри", if (webOn && web.isNotEmpty()) "${web.size}" else "")
-        }
-        if(st.type==MediaType.TV)st.detail?.let{WebEpisodeSelectors(st,it)}
-        if(webOn)Row(horizontalArrangement=Arrangement.spacedBy(8.d),verticalAlignment=Alignment.CenterVertically){
-            Chip("Всички",!bgOnly,{bgOnly=false},compact=true)
-            Chip("🇧🇬 БГ аудио (${web.count{it.bgAudio}})",bgOnly,{bgOnly=true},compact=true)
-            Chip("Обнови",false,{st.ensureWeb(force=true)},compact=true)
-        }
-        if(st.webLoading)Row(Modifier.padding(vertical=6.d),verticalAlignment=Alignment.CenterVertically){Spinner(16.d);Spacer(Modifier.width(8.d));Text2("Проверяват се версиите за избраното заглавие…",11,C.dim,FontWeight.Normal,1)}
-        if(st.webError!=null)Text2(st.webError.orEmpty(),11,C.amber,FontWeight.Medium,3,Modifier.padding(vertical=4.d))
-        else if(st.bgSilent.isNotEmpty())Text2("Не отговарят: ${st.bgSilent.joinToString(", ")}. „Обнови“ ги пита пак.",11,C.dim,FontWeight.Normal,2,Modifier.padding(vertical=4.d))
-        when {
-            !webOn -> Text2("Уеб сайтовете са изключени. Включват се от Настройки → Уеб сайтове.", 13, C.dim, FontWeight.Normal, 2)
-            shown.isEmpty() -> Text2(if(st.webLoading)"Версиите още се проверяват…" else if(bgOnly)"Няма потвърдена БГ версия за избрания филм или епизод. Можеш да покажеш всички плеъри." else "Няма намерени уеб версии. Опитай „Обнови“.", 13, C.dim, FontWeight.Normal, 3)
-            else -> {
-                Text2(
-                    "Плеъри за избрания филм или епизод. Наличността и възпроизвеждането се проверяват при пускане. Българските сайтове запазват оригиналния си плеър.",
-                    11, C.dim, FontWeight.Normal, 3, Modifier.padding(bottom = 6.d)
-                )
-                LazyColumn(
-                    Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(horizontal = 6.d, vertical = 4.d),
-                    verticalArrangement = Arrangement.spacedBy(6.d)
-                ) {
-                    itemsIndexed(shown, key = { _, s -> s.key }) { _, s ->
-                        PickRow(
-                            left = if (s.bgAudio) "🇧🇬" else "WEB", title = s.host,
-                            sub = webLine(s, st),
-                            right = "▶", rightColor = C.accent
-                        ) { app.torrtv.web.WebPlay.open(ctx, web, web.indexOfFirst{it.key==s.key}, st.webRequest()) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Пълното описание и актьорите (в заглавната част има само началото). */
-@Composable
-private fun AboutPane(d: Detail) {
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.padding(top = 4.d, bottom = 10.d)) { PaneTitle("Описание") }
-        if (d.tagline.isNotBlank()) {
-            Text2("„${d.tagline}“", 14, C.accent2, FontWeight.Medium, 2)
-            Spacer(Modifier.height(8.d))
-        }
-        Text2(d.media.overview.ifBlank { "Няма описание." }, 14, Color(0xFFD5DAE6), FontWeight.Normal, 6)
-        if (d.cast.isNotEmpty()) {
-            Spacer(Modifier.height(12.d))
-            Text2("В ролите", 11, C.dim, FontWeight.Bold, 1)
-            Spacer(Modifier.height(3.d))
-            Text2(d.cast.take(8).joinToString(", "), 13, C.text, FontWeight.Medium, 2)
-        }
-        if (d.media.originalTitle.isNotBlank() && d.media.originalTitle != d.media.title) {
-            Spacer(Modifier.height(10.d))
-            Text2("Оригинално заглавие", 11, C.dim, FontWeight.Bold, 1)
-            Spacer(Modifier.height(3.d))
-            Text2(d.media.originalTitle, 13, C.text, FontWeight.Medium, 1)
-        }
-    }
-}
-
-/** Предложения: зареждат се при отваряне на раздела и дописват още при края на реда. */
-@Composable
-private fun RecsPane(st: DetailState, onOpen: (Media) -> Unit) {
-    val recs = st.recs
-    val scope = rememberCoroutineScope()
-    val rowState = st.recommendationListState
-    LaunchedEffect(st) { if (!recs.started) recs.loadNext() }
-    LaunchedEffect(st) {
-        snapshotFlow {
-            val li = rowState.layoutInfo
-            minOf(li.visibleItemsInfo.lastOrNull()?.index ?: -1,recs.items.size-1) to recs.items.size
-        }.collect { (last, total) -> if (total>0 && recs.error==null && last >= total - 4) recs.loadNext() }
-    }
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.padding(top = 4.d, bottom = 4.d)) { PaneTitle("Подобни заглавия") }
-        if (recs.items.isEmpty()) {
-            if (recs.error != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.d)) {
-                    Text2(recs.error ?: "", 13, C.red, FontWeight.Normal, 3, Modifier.weight(1f))
-                    PrimaryButton("Опитай пак", { scope.launch { recs.retry() } }, primary = false)
-                }
-            } else if (recs.started && recs.exhausted) Text2("Няма подобни заглавия.", 13, C.dim, FontWeight.Normal, 1)
-            else Box(Modifier.height(120.d)) { Spinner() }
-        } else {
-            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                // Плакатите растат с височината на мястото (между 100 и 150), за да не остава празно отдолу.
-                val pw = minOf(maxOf((maxHeight.value - 24.d.value) / 1.5f, 100.d.value), 150.d.value).dp
-                LazyRow(
-                    state = rowState,
-                    contentPadding = PaddingValues(horizontal = 6.d, vertical = 12.d),
-                    horizontalArrangement = Arrangement.spacedBy(12.d)
-                ) {
-                    items(recs.items, key = { it.key },contentType={"poster"}) { m ->
-                        val fr=remember{FocusRequester()}
-                        if(st.recommendationFocusKey==m.key)LaunchedEffect(Unit){fr.tryRequest();st.recommendationFocusKey=null}
-                        Poster(m,pw,{st.recommendationFocusKey=m.key;onOpen(m)},focusRequester=fr)
-                    }
-                    if (recs.loading) item { Box(Modifier.width(60.d).height(pw * 1.5f), contentAlignment = Alignment.Center) { Spinner(22.d) } }
-                }
-            }
-        }
-    }
-}
-
+/** Един торент: качество, име, размер и сайт, дали ще върви гладко и пасват ли субтитрите, сийдъри. */
 @Composable
 fun TorrentRow(
     t: TorrentResult, fit: app.torrtv.data.subs.Fit, storage: StreamFit.Level, smooth: StreamFit.Level, onClick: () -> Unit
 ) {
-    // Една от четирите колони вдясно: най-важното за това дали ще тръгне гладко.
-    val status: Triple<String, Color, Color>? = when {
-        storage == StreamFit.Level.BAD -> Triple("няма място", Color(0x33FF5C6C), C.red)
-        smooth == StreamFit.Level.BAD -> Triple("риск от буфериране", Color(0x33FF5C6C), C.red)
-        storage == StreamFit.Level.EDGE -> Triple("малко място", Color(0x33FFB020), C.amber)
-        smooth == StreamFit.Level.EDGE -> Triple("на ръба", Color(0x33FFB020), C.amber)
-        smooth == StreamFit.Level.GOOD -> Triple("има запас", Color(0x333DDC84), C.green)
+    val status: Pair<String, Color>? = when {
+        storage == StreamFit.Level.BAD -> "няма място" to C.red
+        smooth == StreamFit.Level.BAD -> "риск от буфериране" to C.red
+        storage == StreamFit.Level.EDGE -> "малко място" to C.amber
+        smooth == StreamFit.Level.EDGE -> "на ръба" to C.amber
+        smooth == StreamFit.Level.GOOD -> "има запас" to C.green
         else -> null
     }
     // Звукът, който вграденият плеър не пуска, и записът от камера се виждат първи; обикновените белези са текст.
     val warn = t.tags.filter { it == "CAM" || it == "DTS" || it == "TrueHD" }.take(2)
     val plain = t.tags.filter { it !in warn }.take(2)
-    Focusable(onClick, Modifier.fillMaxWidth().padding(vertical = 2.d), RoundedCornerShape(12.d), 1.012f) { f ->
+    val notes = buildList {
+        status?.let { add(it) }
+        warn.forEach { add(it to if (it == "CAM") C.red else C.amber) }
+        if (t.pack) add("пакет" to C.amber)
+        when (fit) {
+            app.torrtv.data.subs.Fit.EXACT -> add("✓ субтитрите пасват" to C.green)
+            app.torrtv.data.subs.Fit.SIMILAR -> add("~ подобни субтитри" to C.amber)
+            else -> {}
+        }
+    }
+    Focusable(onClick, Modifier.fillMaxWidth(), RoundedCornerShape(10.d), 1.012f) { f ->
         Row(
-            Modifier.fillMaxWidth().background(if (f) C.cardHi else C.card).padding(horizontal = 12.d, vertical = 7.d),
+            Modifier.fillMaxWidth().background(if (f) C.cardHi else Color(0x0FFFFFFF)).padding(horizontal = 9.d, vertical = 7.d),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.d)
+            horizontalArrangement = Arrangement.spacedBy(9.d)
         ) {
-            // 1. Качество
-            Box(Modifier.width(52.d), contentAlignment = Alignment.Center) {
-                Pill(t.quality, if (t.quality == "4K" || t.quality == "1080p") C.accent else C.cardHi, if (t.quality == "4K" || t.quality == "1080p") C.onAccent else C.text)
+            Box(
+                Modifier.width(46.d).clip(RoundedCornerShape(6.d))
+                    .background(if (t.quality == "4K") Color(0x33F2C14E) else if (t.quality == "1080p") Color(0x29FFFFFF) else Color(0x14FFFFFF))
+                    .padding(vertical = 5.d),
+                contentAlignment = Alignment.Center
+            ) { Text2(t.quality, 11, if (t.quality == "4K") C.gold else C.text, FontWeight.Bold, 1) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.d)) {
+                Text2(t.title, 12, C.text, FontWeight.SemiBold, 1)
+                Text2(
+                    (listOf(formatSize(t.size), t.source + (if (t.via.isNotBlank()) " през " + t.via else "")) + plain).joinToString(" · "),
+                    10, C.dim, FontWeight.Normal, 1
+                )
+                if (notes.isNotEmpty()) Text(
+                    buildAnnotatedString {
+                        notes.forEachIndexed { i, (s, c) ->
+                            if (i > 0) append("   ")
+                            withStyle(SpanStyle(color = c)) { append(s) }
+                        }
+                    },
+                    fontSize = 10.t, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
             }
-            // 2. Име, размер, сайт и белези на файла
-            Column(Modifier.weight(1f)) {
-                Text2(t.title, 13, C.text, FontWeight.SemiBold, 1)
-                Spacer(Modifier.height(2.d))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.d), verticalAlignment = Alignment.CenterVertically) {
-                    Text2(
-                        (listOf(formatSize(t.size), t.source + (if (t.via.isNotBlank()) " през " + t.via else "")) + plain).joinToString(" · "),
-                        11, C.dim, FontWeight.Normal, 1, Modifier.weight(1f, fill = false)
-                    )
-                    warn.forEach {
-                        if (it == "CAM") Pill(it, Color(0x33FF5C6C), C.red) else Pill(it, Color(0x33FFB020), C.amber)
-                    }
-                    if (t.pack) Pill("пакет", Color(0x33FFB020), C.amber)
-                }
-            }
-            // 3. Годност: гладко ли ще върви и пасват ли субтитрите
-            Column(Modifier.width(116.d), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.d)) {
-                status?.let { Pill(it.first, it.second, it.third) }
-                when (fit) {
-                    app.torrtv.data.subs.Fit.EXACT -> Text2("✓ вероятно пасват", 11, C.green, FontWeight.Medium, 1)
-                    app.torrtv.data.subs.Fit.SIMILAR -> Text2("~ подобни субтитри", 11, C.amber, FontWeight.Medium, 1)
-                    else -> {}
-                }
-            }
-            // 4. Сийдъри
-            Row(Modifier.width(56.d), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(9.d).clip(CircleShape).background(seedColor(t.seeders)))
-                Spacer(Modifier.width(6.d))
-                Column(horizontalAlignment = Alignment.End) {
-                    Text2(if (t.seeders < 0) "?" else "${t.seeders}", 16, seedColor(t.seeders), FontWeight.ExtraBold, 1)
-                    Text2("сийдъра", 9, C.dim, FontWeight.Normal, 1)
-                }
+            Column(horizontalAlignment = Alignment.End) {
+                Text2(if (t.seeders < 0) "?" else "${t.seeders}", 14, seedColor(t.seeders), FontWeight.ExtraBold, 1)
+                Text2("сийд.", 8, C.dim, FontWeight.Normal, 1)
             }
         }
     }

@@ -1,6 +1,8 @@
 package app.torrtv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -33,12 +39,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.torrtv.data.Media
+import app.torrtv.data.MediaType
 import app.torrtv.state.Library
 
 /** Помни къде е бил фокусът в "Любими" при връщане от детайлите. */
 object FavUi {
     val grid = LazyGridState()
     var focusKey: String? = null
+    /** Избраният раздел (Всички, Филми, Сериали, Аниме) и подредбата - помнят се, докато приложението е отворено. */
+    var tab by androidx.compose.runtime.mutableIntStateOf(0)
+    var sort by androidx.compose.runtime.mutableIntStateOf(0)
 }
 
 /** Ред "Продължи гледане" в началото: картичка с лента колко е изгледано. */
@@ -60,7 +70,7 @@ fun ContinueRow(onResume: (Library.Progress) -> Unit, onFocusMedia: (Media) -> U
                 ContinueCard(p, {setFocusKey(key);onResume(p)}, { onFocusMedia(p.media) },fr)
             }
             item(key = "clear") {
-                Box(Modifier.height(112.d), contentAlignment = Alignment.Center) {
+                Box(Modifier.height(101.d), contentAlignment = Alignment.Center) {
                     Chip("Изчисти", false, { Library.clearProgress() })
                 }
             }
@@ -71,8 +81,8 @@ fun ContinueRow(onResume: (Library.Progress) -> Unit, onFocusMedia: (Media) -> U
 @Composable
 fun ContinueCard(p: Library.Progress, onClick: () -> Unit, onFocus: () -> Unit,focusRequester:FocusRequester?=null) {
     val m = p.media
-    Column(Modifier.width(200.d)) {
-        Focusable(onClick, Modifier.fillMaxWidth().height(112.d), RoundedCornerShape(12.d), 1.025f, onFocus = onFocus,focusRequester=focusRequester) { f ->
+    Column(Modifier.width(180.d)) {
+        Focusable(onClick, Modifier.fillMaxWidth().height(101.d), RoundedCornerShape(10.d), 1.04f, onFocus = onFocus,focusRequester=focusRequester, glow = true) { f ->
             Img(
                 if (m.backdropPath != null) Look.img(m.backdropPath, "w300") else Look.img(m.posterPath, "w342"),
                 Modifier.fillMaxSize(),fade=false
@@ -102,7 +112,7 @@ fun ContinueCard(p: Library.Progress, onClick: () -> Unit, onFocus: () -> Unit,f
         }
         Spacer(Modifier.height(5.d))
         Text2(p.label(), 11, C.dim, FontWeight.Medium, 1, Modifier.padding(start = 2.d))
-        if(!p.nextUp && p.durMs>p.posMs)Text2("Остават ${(p.durMs-p.posMs+59_999)/60_000} мин",10,C.accent2,FontWeight.Normal,1,Modifier.padding(start=2.d))
+        if(!p.nextUp && p.durMs>p.posMs)Text2("Остават ${(p.durMs-p.posMs+59_999)/60_000} мин"+(p.web?.let{" · "+it.host}?:""),10,C.accent2,FontWeight.Normal,1,Modifier.padding(start=2.d))
     }
 }
 
@@ -129,22 +139,72 @@ fun MediaRow(title: String, list: List<Media>, onOpen: (Media) -> Unit, onFocusM
 
 /** Таб "Любими": всичко, отбелязано с ♥, в мрежа. */
 @Composable
-fun FavoritesScreen(onOpen: (Media) -> Unit) {
-    val favs = Library.favorites.toList()
-    if (favs.isEmpty()) {
+fun FavoritesScreen(
+    onOpen: (Media) -> Unit,
+    onResume: (Library.Progress) -> Unit = {},
+    onWatch: (Media) -> Unit = onOpen
+) {
+    val all = Library.favorites.toList()
+    if (all.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 80.d)) {
                 Text2("♡", 44, C.dim, FontWeight.Light, 1)
                 Spacer(Modifier.height(8.d))
                 Text2("Още нямаш любими.", 17, C.text, FontWeight.Bold, 1)
                 Spacer(Modifier.height(4.d))
-                Text2("Отвори филм или сериал и избери „Добави в любими“ - ще го намериш тук.", 13, C.dim, FontWeight.Normal, 2)
+                Text2("Отвори филм или сериал и натисни ♡ - ще го намериш тук.", 13, C.dim, FontWeight.Normal, 2)
             }
         }
         return
     }
+    val anime = { m: Media -> app.torrtv.data.AnimeInfo.isAnime(m) }
+    val groups = listOf(
+        "Всички" to all,
+        "Филми" to all.filter { it.type == MediaType.MOVIE && !anime(it) },
+        "Сериали" to all.filter { it.type == MediaType.TV && !anime(it) },
+        "Аниме" to all.filter(anime)
+    ).filter { it.first == "Всички" || it.second.isNotEmpty() }
+    val group = groups.getOrNull(FavUi.tab) ?: groups.first()
+    val favs = when (FavUi.sort) {
+        1 -> group.second.sortedBy { it.title.lowercase() }
+        2 -> group.second.sortedByDescending { it.rating }
+        3 -> group.second.sortedByDescending { it.year }
+        else -> group.second
+    }
+    var sortOpen by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf<Media?>(null) }
+    if (sortOpen) PickDialog(
+        "Подредба", FAV_SORTS.mapIndexed { i, s -> PickOption(i.toString(), s) }, FavUi.sort.toString(),
+        { FavUi.sort = it.toInt(); sortOpen = false }, { sortOpen = false }
+    )
+    menu?.let { m ->
+        val pr = Library.progressOf(m.key)
+        ActionMenu(
+            m.title,
+            listOf(
+                Triple(if (pr != null && !pr.nextUp) "▶  Продължи" else "▶  Гледай", C.text) {
+                    menu = null
+                    if (pr != null && !pr.nextUp) onResume(pr) else onWatch(m)
+                },
+                Triple("ⓘ  Подробности", C.text) { menu = null; FavUi.focusKey = m.key; onOpen(m) },
+                Triple("✕  Махни от любими", C.accent2) { menu = null; Library.toggleFavorite(m) }
+            )
+        ) { menu = null }
+    }
     Column(Modifier.fillMaxSize()) {
-        SectionTitle("Любими", sub = if (favs.size == 1) "1 заглавие" else "${favs.size} заглавия")
+        Row(
+            Modifier.fillMaxWidth().padding(start = 36.d, end = 36.d, top = 8.d, bottom = 8.d),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.d)
+        ) {
+            Text2("Любими", 22, C.text, FontWeight.Bold, 1)
+            Spacer(Modifier.width(8.d))
+            groups.forEachIndexed { i, (name, list) ->
+                Chip("$name ${list.size}", groups[i] === group, { FavUi.tab = i; FavUi.focusKey = null }, compact = true)
+            }
+            Spacer(Modifier.weight(1f))
+            Text2("Задръж OK за още възможности", 10, C.dim, FontWeight.Normal, 1)
+            DropBox(FAV_SORTS[FavUi.sort], null, { sortOpen = true })
+        }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             // Плакатите запълват реда точно - същото като във Филми, Сериали и Търсене.
             val (cols, w) = gridGeometry(maxWidth.value, 36.d.value, 12.d.value, 108.d.value)
@@ -165,7 +225,32 @@ fun FavoritesScreen(onOpen: (Media) -> Unit) {
                             FavUi.focusKey = null
                         }
                     }
-                    Poster(m, pw, { FavUi.focusKey = m.key; onOpen(m) }, focusRequester = fr)
+                    Poster(m, pw, { FavUi.focusKey = m.key; onOpen(m) }, focusRequester = fr, onLongClick = { menu = m })
+                }
+            }
+        }
+    }
+}
+
+private val FAV_SORTS = listOf("Последно добавени", "По име", "Най-високо оценени", "Най-нови")
+
+/** Малко меню с няколко действия (задържане на OK върху плакат). */
+@Composable
+fun ActionMenu(title: String, actions: List<Triple<String, Color, () -> Unit>>, onDismiss: () -> Unit) {
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { first.tryRequest() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(260.d).clip(RoundedCornerShape(14.d)).background(C.bg2)
+                .border(1.d, C.ghostLine, RoundedCornerShape(14.d)).padding(8.d),
+            verticalArrangement = Arrangement.spacedBy(3.d)
+        ) {
+            Text2(title, 12, C.dim, FontWeight.SemiBold, 1, Modifier.padding(start = 10.d, top = 4.d, bottom = 4.d))
+            actions.forEachIndexed { i, (label, color, run) ->
+                Focusable(run, Modifier.fillMaxWidth(), RoundedCornerShape(9.d), 1.02f, ring = false,
+                    focusRequester = if (i == 0) first else null) { f ->
+                    Text2(label, 13, if (f) C.bg else color, FontWeight.SemiBold, 1,
+                        Modifier.fillMaxWidth().background(if (f) C.text else Color.Transparent).padding(horizontal = 12.d, vertical = 9.d))
                 }
             }
         }

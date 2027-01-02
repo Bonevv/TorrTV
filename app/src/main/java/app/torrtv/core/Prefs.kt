@@ -241,6 +241,13 @@ class Prefs(ctx: Context) {
             sp.edit().putBoolean("sub_auto", v).apply()
         }
 
+    /** Вграденият плеър сам мести субтитрите по говора, ако избързват или закъсняват. */
+    var subAutoSync: Boolean
+        get() = sp.getBoolean("sub_auto_sync", true)
+        set(v) {
+            sp.edit().putBoolean("sub_auto_sync", v).apply()
+        }
+
     /** Размер на субтитрите във вградения плеър: 0 малки, 1 средни, 2 големи, 3 много големи. */
     var subSize: Int
         get() = sp.getInt("sub_size", 1).coerceIn(0, 3)

@@ -69,7 +69,9 @@ class StreamController(
         /** Следващият епизод на сериала (null за филм, последен епизод или уеб поток). */
         val next: NextEp? = null,
         /** Дължина на филма / епизода в минути (0 = не се знае) - по нея се смятат сроковете на парчетата. */
-        val runtimeMin: Int = 0
+        val runtimeMin: Int = 0,
+        /** Уеб сайтът, от който идва потокът (null при торент) - за „Продължи гледане“. */
+        val webOrigin: app.torrtv.data.WebPoint? = null
     )
 
     enum class Stage { IDLE, CONNECTING, METADATA, PICK_FILE, BUFFERING, READY, ERROR }
@@ -368,7 +370,8 @@ class StreamController(
     fun playWeb(url: String, headers: Map<String, String>, req: Req, host: String, mime: String = "") {
         close()
         token++
-        resumeFrom = 0L
+        // „Продължи гледане“ от сайт: вграденият плеър тръгва от запазеното място.
+        resumeFrom = req.resumeMs
         AppLog.d("stream", "Уеб поток: ${req.title} ${req.subtitle} субтитри=${req.subs.size}")
         ui = Ui(stage = Stage.CONNECTING, message = "Подготовка на субтитрите…", req = req, webHost = host)
         StreamService.start(app)

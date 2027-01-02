@@ -170,7 +170,9 @@ class Tmdb(private val prefs: Prefs, diskDir: File? = null) {
         anime: Boolean = false,
         withoutGenre: Int? = null,
         provider: String? = null,
-        year: Int? = null
+        year: Int? = null,
+        time: TimeBudget.Option? = null,
+        airingNow: Boolean = false
     ): Page<Media> {
         val p = LinkedHashMap<String, String>()
         p["page"] = page.toString()
@@ -184,6 +186,19 @@ class Tmdb(private val prefs: Prefs, diskDir: File? = null) {
         if (genres.isNotEmpty()) p["with_genres"] = genres.joinToString(",")
         if (anime) p["with_original_language"] = "ja"
         if (withoutGenre != null) p["without_genres"] = withoutGenre.toString()
+        // „Колко време имаш?“: при сериалите TMDB сравнява дължината на един епизод.
+        if (time != null) {
+            time.minMin?.let { p["with_runtime.gte"] = it.toString() }
+            time.maxMin?.let { p["with_runtime.lte"] = it.toString() }
+            if (time.miniseries && type == MediaType.TV) p["with_type"] = "2"
+        }
+        // „Излиза сега“: има епизод от миналата до следващата седмица.
+        if (airingNow && type == MediaType.TV) {
+            val f = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            val now = System.currentTimeMillis()
+            p["air_date.gte"] = f.format(java.util.Date(now - 7 * 86_400_000L))
+            p["air_date.lte"] = f.format(java.util.Date(now + 7 * 86_400_000L))
+        }
         // Платформа: само каквото се предлага с абонамент в България (данните на TMDB идват от JustWatch).
         if (provider != null) {
             p["with_watch_providers"] = provider
@@ -259,6 +274,20 @@ class Tmdb(private val prefs: Prefs, diskDir: File? = null) {
         val r = parsePage(call("/${type.path}/$id/recommendations", mapOf("page" to page.toString())), type)
         if (r.items.isNotEmpty() || page > 1) return r
         return parsePage(call("/${type.path}/$id/similar", mapOf("page" to page.toString())), type)
+    }
+
+    /**
+     * Дължината в минути (на филма или на един епизод; 0 - неизвестна) и дали сериалът е мини сериал.
+     * Отговорът е същият като за страницата на заглавието и се пази на диска за ден.
+     */
+    suspend fun lengthOf(m: Media): Pair<Int, Boolean> {
+        val j = call("/${m.type.path}/${m.id}")
+        if (m.type == MediaType.MOVIE) return j.intOr("runtime") to false
+        val listed = j.optJSONArray("episode_run_time")?.optInt(0, 0) ?: 0
+        val runtime = listed.takeIf { it > 0 }
+            ?: j.optJSONObject("last_episode_to_air")?.intOr("runtime")?.takeIf { it > 0 }
+            ?: j.optJSONObject("next_episode_to_air")?.intOr("runtime") ?: 0
+        return runtime to (j.str("type") == "Miniseries")
     }
 
     suspend fun episodes(tvId: Int, season: Int): List<Episode> {
